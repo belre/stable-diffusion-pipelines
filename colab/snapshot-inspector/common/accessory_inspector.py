@@ -176,9 +176,10 @@ def extract_accessory_rois(
             if bone_len >= 16.0:
                 # 軸が下向き (+y) になる角度を算出
                 angle_deg = math.degrees(math.atan2(vec[1], vec[0])) - 90.0
-                center = sh + vec * 0.48
-                box_w = bone_len * 0.95
-                box_h = bone_len * 1.15
+                # 袖口〜二の腕下（腕飾り位置）を中央に収めるため t=0.60 に設定
+                center = sh + vec * 0.60
+                box_w = bone_len * 1.10
+                box_h = bone_len * 1.25
                 roi = _warp_rotated_roi(
                     img_bgr, (center[0], center[1]), angle_deg, box_w, box_h, out_size=roi_size
                 )
@@ -191,54 +192,59 @@ def extract_accessory_rois(
                 }
 
     # ------------------------------------------------------------------
-    # 2. 頬下・三つ編み ROI (braid_right, braid_left): 顔幅スケールで切り出し
+    # 2. 頬下・三つ編み ROI (braid_right=画面左側, braid_left=画面右側):
+    #    横顔・見返りで左右耳キーポイントが重なるのを防ぐため、顔中心から左右へ水平オフセット
     # ------------------------------------------------------------------
-    face_pts = [pt(n) for n in ("nose", "left_eye", "right_eye", "left_ear", "right_ear") if valid(n, thr=0.25)]
+    face_pts = [
+        pt(n)
+        for n in ("nose", "left_eye", "right_eye", "left_ear", "right_ear")
+        if valid(n, thr=0.25)
+    ]
     if len(face_pts) >= 2:
-        # 顔スケール推定
+        face_arr = np.vstack(face_pts)
+        face_cx = float(np.median(face_arr[:, 0]))
+        face_cy = float(np.median(face_arr[:, 1]))
+
         dists = []
         if valid("left_eye", 0.25) and valid("right_eye", 0.25):
-            dists.append(float(np.linalg.norm(pt("left_eye") - pt("right_eye"))) * 2.2)
+            eye_d = float(np.linalg.norm(pt("left_eye") - pt("right_eye")))
+            if eye_d >= 12.0:
+                dists.append(eye_d * 2.2)
         if valid("left_ear", 0.25) and valid("right_ear", 0.25):
-            dists.append(float(np.linalg.norm(pt("left_ear") - pt("right_ear"))) * 1.1)
+            ear_d = float(np.linalg.norm(pt("left_ear") - pt("right_ear")))
+            if ear_d >= 20.0:
+                dists.append(ear_d * 1.15)
         if valid("left_shoulder", 0.25) and valid("right_shoulder", 0.25):
-            dists.append(float(np.linalg.norm(pt("left_shoulder") - pt("right_shoulder"))) * 0.75)
+            sh_d = float(np.linalg.norm(pt("left_shoulder") - pt("right_shoulder")))
+            if sh_d >= 25.0:
+                dists.append(sh_d * 0.72)
         if not dists:
-            arr = np.vstack(face_pts)
-            dists.append(max(float(arr[:, 0].max() - arr[:, 0].min()), 40.0) * 1.5)
-        face_scale = max(float(np.median(dists)), 40.0)
+            dists.append(max(float(face_arr[:, 0].max() - face_arr[:, 0].min()), 45.0) * 1.5)
+        face_scale = max(float(np.median(dists)), 45.0)
 
-        for side, ear_name, eye_name, sh_name in (
-            ("braid_right", "right_ear", "right_eye", "right_shoulder"),
-            ("braid_left", "left_ear", "left_eye", "left_shoulder"),
-        ):
-            anchor = None
-            k_score = 0.0
-            if valid(ear_name, 0.25):
-                anchor = pt(ear_name)
-                k_score = sc(ear_name)
-                if valid(sh_name, 0.25):
-                    # 耳と肩の間（頬下〜鎖骨付近）に中心を寄せる
-                    center = anchor * 0.55 + pt(sh_name) * 0.45
-                else:
-                    center = anchor + np.array([0.0, face_scale * 0.55], dtype=np.float32)
-            elif valid(eye_name, 0.25):
-                anchor = pt(eye_name)
-                k_score = sc(eye_name)
-                center = anchor + np.array([0.0, face_scale * 0.65], dtype=np.float32)
-
-            if anchor is not None:
-                box_sz = face_scale * 1.15
-                roi = _warp_rotated_roi(
-                    img_bgr, (center[0], center[1]), 0.0, box_sz, box_sz, out_size=roi_size
-                )
-                out[side] = {
-                    "visible": True,
-                    "roi_bgr": roi,
-                    "center": (float(center[0]), float(center[1])),
-                    "scale": face_scale,
-                    "kpt_score": k_score,
-                }
+        face_score = float(
+            np.mean(
+                [
+                    sc(n)
+                    for n in ("nose", "left_eye", "right_eye", "left_ear", "right_ear")
+                    if valid(n, thr=0.25)
+                ]
+            )
+        )
+        box_sz = face_scale * 1.45
+        for side, x_sign in (("braid_right", -1.0), ("braid_left", +1.0)):
+            cx = face_cx + x_sign * face_scale * 0.45
+            cy = face_cy + face_scale * 0.55
+            roi = _warp_rotated_roi(
+                img_bgr, (cx, cy), 0.0, box_sz, box_sz, out_size=roi_size
+            )
+            out[side] = {
+                "visible": True,
+                "roi_bgr": roi,
+                "center": (float(cx), float(cy)),
+                "scale": face_scale,
+                "kpt_score": face_score,
+            }
 
     # ------------------------------------------------------------------
     # 3. 腰・ポーチ ROI (pouch_left, pouch_right): 腰キーポイント周辺
