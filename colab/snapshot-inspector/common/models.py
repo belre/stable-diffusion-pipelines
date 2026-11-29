@@ -211,6 +211,9 @@ class DINOv2Embedder:
     def _to_pil(self, img_bgr: np.ndarray):
         from PIL import Image
 
+        if isinstance(img_bgr, Image.Image):
+            return img_bgr.convert("RGB")
+
         if img_bgr.ndim == 2:
             img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_GRAY2RGB)
         elif img_bgr.shape[2] == 4:
