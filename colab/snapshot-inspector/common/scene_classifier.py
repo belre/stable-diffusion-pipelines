@@ -807,10 +807,15 @@ def save_scene_classifier_bundle(bundle: dict, model_dir: str) -> dict:
 
 
 def load_scene_classifier_bundle(model_dir: str) -> dict:
-    """保存済みモデルバンドル (.joblib) を読み込む。"""
+    """保存済みモデルバンドル (.joblib) を読み込む（sklearn バージョン差の互換パッチ付き）。"""
     bundle_path = os.path.join(model_dir, "scene_classifier_bundle.joblib")
     assert os.path.exists(bundle_path), f"モデルファイルが見つかりません: {bundle_path}"
     bundle = joblib.load(bundle_path)
+    # sklearn 1.8+ で学習した LogisticRegression を sklearn 1.6/1.7 (Colab) で読み込む際の互換パッチ
+    for clf_key in ("base_clf", "sitting_clf", "twisted_clf", "dutch_clf", "jumping_clf"):
+        clf = bundle.get(clf_key)
+        if clf is not None and isinstance(clf, LogisticRegression) and not hasattr(clf, "multi_class"):
+            clf.multi_class = "deprecated"
     print(
         f"✅ モデル読み込み完了: {bundle_path} "
         f"({len(bundle['base_classes'])} classes, mode={bundle['feature_mode']}, "
