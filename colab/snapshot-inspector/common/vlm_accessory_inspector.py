@@ -30,7 +30,7 @@ from pathlib import Path
 import pandas as pd
 from PIL import Image
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 
 # 事実抽出のみを VLM に依頼し、合否ルールは後段の Python で決定論的に行う
 MANIOL_ELVISH_VLM_SYSTEM_PROMPT = """あなたはアニメキャラクター「maniol-elvish」の服装・小物一貫性を厳密に検査する画像監査員です。
