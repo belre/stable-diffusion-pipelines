@@ -2426,3 +2426,104 @@ render();
     out_path.write_text(html_doc, encoding="utf-8")
     print(f"🌐 目視レビュー用 HTML を生成しました: {out_path} ({len(cards_data)} 枚埋め込み)")
     return str(out_path)
+
+
+def apply_relabel_checklist(
+    checklist_csv: str,
+    dataset_root: str,
+    dry_run: bool = True,
+    preserve_modifier: bool = True,
+) -> pd.DataFrame:
+    """
+    `oof_review_report.html` からエクスポートした `relabel_checklist.csv` を読み込み、
+    チェックした画像を指定フォルダ（またはモデル予測フォルダ）へ安全に一括移動する。
+
+    移動先の決定ルール:
+    - `note` 列が `skip` / `ignore` なら移動しない
+    - `note` 列に `/` を含むパス（例: `back/cowboy_shot/eye_level`）が書かれていればそこへ移動
+    - `note` 列が `broken_anatomy` / `lower_body` / `mid_body` なら `<元orientation>/<note>` へ移動
+    - `note` 列が空なら `predicted_label` へ移動（`preserve_modifier=True` なら元の `__sitting` 等の修飾を引き継ぐ）
+    """
+    csv_path = Path(checklist_csv)
+    root = Path(dataset_root)
+    assert csv_path.is_file(), f"CSV が見つかりません: {csv_path}"
+    assert root.is_dir(), f"データセットフォルダが見つかりません: {root}"
+
+    df = pd.read_csv(csv_path, encoding="utf-8-sig")
+    log_rows = []
+    n_moved = 0
+    n_skipped = 0
+
+    for row in df.itertuples(index=False):
+        src = Path(str(row.file_path))
+        cur_label = str(getattr(row, "current_label", "")).strip()
+        pred_label = str(getattr(row, "predicted_label", "")).strip()
+        raw_note = getattr(row, "note", "")
+        note = "" if (pd.isna(raw_note) or str(raw_note).strip().lower() == "nan") else str(raw_note).strip()
+
+        if note.lower() in ("skip", "ignore", "保留"):
+            log_rows.append({"file_name": src.name, "status": "skipped_by_note", "src": str(src), "dst": ""})
+            n_skipped += 1
+            continue
+
+        if not src.is_file():
+            # file_path が別環境パスの場合は dataset_root / current_label / file_name でフォールバック探索
+            fallback = root / cur_label / src.name
+            if fallback.is_file():
+                src = fallback
+            else:
+                log_rows.append({"file_name": src.name, "status": "missing_src", "src": str(src), "dst": ""})
+                n_skipped += 1
+                continue
+
+        if "/" in note:
+            target_rel = note.strip("/")
+        elif note in EXCLUDED_SCENE_FRAMINGS:
+            cur_ori = cur_label.split("/")[0] if "/" in cur_label else "front"
+            target_rel = f"{cur_ori}/{note}"
+        else:
+            target_rel = pred_label.strip("/")
+            # 元のラベルに __sitting / __dutch 等の修飾があり、移動先に修飾が無い場合は引き継ぐ
+            if preserve_modifier and "__" in cur_label and "__" not in target_rel:
+                cur_tail = cur_label.split("/")[-1]
+                mod_suffix = "__" + cur_tail.split("__", 1)[1]
+                target_rel = target_rel + mod_suffix
+
+        dst_dir = root / Path(*target_rel.split("/"))
+        dst = dst_dir / src.name
+
+        if src.resolve() == dst.resolve():
+            log_rows.append({"file_name": src.name, "status": "same_path", "src": str(src), "dst": str(dst)})
+            n_skipped += 1
+            continue
+
+        if not dry_run:
+            dst_dir.mkdir(parents=True, exist_ok=True)
+            if dst.exists():
+                stem, suf = dst.stem, dst.suffix
+                i = 1
+                while (dst_dir / f"{stem}__{i}{suf}").exists():
+                    i += 1
+                dst = dst_dir / f"{stem}__{i}{suf}"
+            shutil.move(str(src), str(dst))
+
+        n_moved += 1
+        log_rows.append(
+            {
+                "file_name": src.name,
+                "status": "would_move" if dry_run else "moved",
+                "from_label": cur_label,
+                "to_label": target_rel,
+                "src": str(src),
+                "dst": str(dst),
+            }
+        )
+
+    res_df = pd.DataFrame(log_rows)
+    mode_tag = "DRY-RUN（未実行）" if dry_run else "移動完了"
+    print(f"✅ [{mode_tag}] 対象: {n_moved} 件 / スキップ: {n_skipped} 件 (全 {len(df)} 行)")
+    if not dry_run and len(res_df) > 0:
+        log_csv = csv_path.with_name(csv_path.stem + "_applied_log.csv")
+        res_df.to_csv(log_csv, index=False, encoding="utf-8-sig")
+        print(f"📄 移動ログ保存: {log_csv}")
+    return res_df
