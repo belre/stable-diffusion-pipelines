@@ -43,7 +43,8 @@ DEFAULT_SCENE_ROUTING_CONFIG: dict = {
     "min_margin": 0.05,
     "sitting_threshold": 0.50,
     "twisted_threshold": 0.50,
-    # True の場合、sitting と twisted が両方しきい値を超えたらスコアが高い方のみ採用する
+    "dutch_threshold": 0.50,
+    # True の場合、複数修飾がしきい値を超えたらスコアが最も高い 1 つだけ採用する
     "exclusive_modifier": True,
 }
 
@@ -70,12 +71,12 @@ def prepare_scene_dataset(
     """
     `discover_labeled_dataset()` の出力からシーン分類用データセットを作成する。
     `broken_anatomy` / `lower_body` / `mid_body` などを除外し、
-    フラットな `base_scene` と独立 2 値フラグ (`is_sitting`, `is_twisted`) を付与する。
+    フラットな `base_scene` と独立 2 値フラグ (`is_sitting`, `is_twisted`, `is_dutch`) を付与する。
 
     Returns
     -------
     train_df : pd.DataFrame
-        学習対象の DataFrame（`base_scene`, `is_sitting`, `is_twisted` 列付き）
+        学習対象の DataFrame（`base_scene`, `is_sitting`, `is_twisted`, `is_dutch` 列付き）
     excluded_df : pd.DataFrame
         除外された特殊クラスの DataFrame
     """
@@ -93,8 +94,13 @@ def prepare_scene_dataset(
         + "/"
         + train_df["label_camera_angle"].astype(str)
     )
-    train_df["is_sitting"] = (train_df["label_posture"] == "sitting").astype(int)
-    train_df["is_twisted"] = (train_df["label_posture"] == "twisted").astype(int)
+    # `<angle>__sitting`, `<angle>__dutch`, `<angle>__sitting__dutch` 等すべてに対応
+    mod_sets = train_df["label_angle_posture"].astype(str).apply(
+        lambda s: set(s.split("__")[1:]) if "__" in s else set()
+    )
+    train_df["is_sitting"] = mod_sets.apply(lambda m: int("sitting" in m))
+    train_df["is_twisted"] = mod_sets.apply(lambda m: int("twisted" in m))
+    train_df["is_dutch"] = mod_sets.apply(lambda m: int("dutch" in m or "dutch_angle" in m))
     return train_df, excluded_df
 
 
@@ -788,7 +794,7 @@ def save_scene_classifier_bundle(bundle: dict, model_dir: str) -> dict:
     meta = {
         k: v
         for k, v in bundle.items()
-        if k not in ("base_clf", "sitting_clf", "twisted_clf", "class_centroids")
+        if k not in ("base_clf", "sitting_clf", "twisted_clf", "dutch_clf", "class_centroids")
     }
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=2)
@@ -816,24 +822,28 @@ def _compose_leaf_name(
     sitting_prob: float,
     twisted_prob: float,
     routing_config: dict,
+    dutch_prob: float = 0.0,
 ) -> tuple[str, str]:
     sit_thr = float(routing_config.get("sitting_threshold", 0.50))
     twi_thr = float(routing_config.get("twisted_threshold", 0.50))
+    dut_thr = float(routing_config.get("dutch_threshold", 0.50))
     exclusive = bool(routing_config.get("exclusive_modifier", True))
 
-    is_sit = sitting_prob >= sit_thr
-    is_twi = twisted_prob >= twi_thr
+    active: list[tuple[str, float]] = []
+    if sitting_prob >= sit_thr:
+        active.append(("sitting", sitting_prob))
+    if twisted_prob >= twi_thr:
+        active.append(("twisted", twisted_prob))
+    if dutch_prob >= dut_thr:
+        active.append(("dutch", dutch_prob))
 
-    if is_sit and is_twi:
-        if exclusive:
-            mod = "sitting" if sitting_prob >= twisted_prob else "twisted"
-            return f"{base_scene}__{mod}", mod
-        return f"{base_scene}__sitting__twisted", "sitting__twisted"
-    if is_sit:
-        return f"{base_scene}__sitting", "sitting"
-    if is_twi:
-        return f"{base_scene}__twisted", "twisted"
-    return base_scene, "normal"
+    if not active:
+        return base_scene, "normal"
+    if exclusive or len(active) == 1:
+        best_mod = max(active, key=lambda x: x[1])[0]
+        return f"{base_scene}__{best_mod}", best_mod
+    mod_str = "__".join(m for m, _ in active)
+    return f"{base_scene}__{mod_str}", mod_str
 
 
 def predict_scene_batch(
@@ -923,6 +933,11 @@ def predict_scene_batch(
         else:
             twi_probs = np.zeros(len(items_df), dtype=np.float32)
 
+        if bundle.get("dutch_clf") is not None:
+            dut_probs = bundle["dutch_clf"].predict_proba(X)[:, 1]
+        else:
+            dut_probs = np.zeros(len(items_df), dtype=np.float32)
+
         if use_hflip_tta and fpack.get("dino_cls_flip") is not None:
             X_flip = combine_scene_features_v2(
                 feature_pack=fpack,
@@ -952,6 +967,10 @@ def predict_scene_batch(
             if bundle.get("twisted_clf") is not None:
                 twi_probs = 0.5 * (
                     twi_probs + bundle["twisted_clf"].predict_proba(X_flip)[:, 1]
+                )
+            if bundle.get("dutch_clf") is not None:
+                dut_probs = 0.5 * (
+                    dut_probs + bundle["dutch_clf"].predict_proba(X_flip)[:, 1]
                 )
     else:
         dino_embs, wd14_probs, wd14_tag_names = extract_or_load_scene_features(
@@ -997,6 +1016,11 @@ def predict_scene_batch(
         else:
             twi_probs = np.zeros(len(items_df), dtype=np.float32)
 
+        if bundle.get("dutch_clf") is not None:
+            dut_probs = bundle["dutch_clf"].predict_proba(X)[:, 1]
+        else:
+            dut_probs = np.zeros(len(items_df), dtype=np.float32)
+
     order = np.argsort(-probs, axis=1)
     top1_idx = order[:, 0]
     top2_idx = order[:, 1] if probs.shape[1] > 1 else order[:, 0]
@@ -1023,7 +1047,8 @@ def predict_scene_batch(
         margin = float(margins[i])
         sp = float(sit_probs[i])
         tp = float(twi_probs[i])
-        composed_leaf, modifier = _compose_leaf_name(base_scene, sp, tp, rcfg)
+        dp = float(dut_probs[i])
+        composed_leaf, modifier = _compose_leaf_name(base_scene, sp, tp, rcfg, dutch_prob=dp)
 
         centroid = centroids.get(base_scene)
         centroid_sim = float(np.dot(dino_embs[i], centroid)) if centroid is not None else math.nan
@@ -1079,6 +1104,7 @@ def predict_scene_batch(
                 "margin": round(margin, 4),
                 "sitting_prob": round(sp, 4),
                 "twisted_prob": round(tp, 4),
+                "dutch_prob": round(dp, 4),
                 "centroid_sim": round(centroid_sim, 4) if not math.isnan(centroid_sim) else None,
                 "reason": reason_str,
             }
@@ -1293,6 +1319,7 @@ _HFLIP_ORIENTATION_MAP: dict[str, str] = {
     "looking_back_left": "looking_back_right",
     "looking_back_right": "looking_back_left",
     "front": "front",
+    "back": "back",
 }
 
 
@@ -1957,6 +1984,11 @@ def train_scene_classifier_bundle_v2(
     y_base = train_df["base_scene"].astype(str).to_numpy()
     y_sit = train_df["is_sitting"].astype(int).to_numpy()
     y_twi = train_df["is_twisted"].astype(int).to_numpy()
+    y_dut = (
+        train_df["is_dutch"].astype(int).to_numpy()
+        if "is_dutch" in train_df.columns
+        else np.zeros(len(train_df), dtype=int)
+    )
 
     dino_cls_all = feature_pack["dino_cls"]
     y_base_all = y_base
@@ -1975,10 +2007,12 @@ def train_scene_classifier_bundle_v2(
         y_base_all = np.concatenate([y_base, y_base_flip])
         y_sit_all = np.concatenate([y_sit, y_sit])
         y_twi_all = np.concatenate([y_twi, y_twi])
+        y_dut_all = np.concatenate([y_dut, y_dut])
         dino_cls_all = np.vstack([feature_pack["dino_cls"], feature_pack["dino_cls_flip"]])
     else:
         y_sit_all = y_sit
         y_twi_all = y_twi
+        y_dut_all = y_dut
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -1994,6 +2028,11 @@ def train_scene_classifier_bundle_v2(
         if len(np.unique(y_twi_all)) >= 2:
             twisted_clf = _build_binary_estimator(model_name, random_state=random_state)
             twisted_clf.fit(X, y_twi_all)
+
+        dutch_clf = None
+        if len(np.unique(y_dut_all)) >= 2:
+            dutch_clf = _build_binary_estimator(model_name, random_state=random_state)
+            dutch_clf.fit(X, y_dut_all)
 
     class_centroids: dict[str, np.ndarray] = {}
     for cls in sorted(np.unique(y_base_all).tolist()):
@@ -2023,10 +2062,12 @@ def train_scene_classifier_bundle_v2(
         "n_train_samples": int(len(y_base_all)),
         "n_sitting_pos": int(y_sit_all.sum()),
         "n_twisted_pos": int(y_twi_all.sum()),
+        "n_dutch_pos": int(y_dut_all.sum()),
         "cv_metrics": cv_metrics or {},
         "base_clf": base_clf,
         "sitting_clf": sitting_clf,
         "twisted_clf": twisted_clf,
+        "dutch_clf": dutch_clf,
         "class_centroids": class_centroids,
     }
     print(
