@@ -230,6 +230,93 @@ def export_filtered(
     return manifest_path
 
 
+def _print_crosstab(entries: list[dict], row_slot: str, col_slot: str) -> None:
+    counts = Counter(
+        (
+            _normalize_token(e["slots"].get(row_slot)),
+            _normalize_token(e["slots"].get(col_slot)),
+        )
+        for e in entries
+    )
+    row_totals = Counter()
+    col_totals = Counter()
+    for (r, c), v in counts.items():
+        row_totals[r] += v
+        col_totals[c] += v
+
+    rows = [k for k, _ in row_totals.most_common()]
+    cols = [k for k, _ in col_totals.most_common()]
+    if not rows or not cols:
+        return
+
+    row_w = max(len(row_slot), max(len(r) for r in rows))
+    col_ws = [max(len(c), 5) for c in cols]
+
+    print(f"\n=== クロス集計: {row_slot} × {col_slot} ===")
+    header = f"{row_slot:<{row_w}} | " + " | ".join(
+        f"{c:>{w}}" for c, w in zip(cols, col_ws)
+    ) + " |  total"
+    print(header)
+    print("-" * len(header))
+    for r in rows:
+        vals = " | ".join(f"{counts[(r, c)]:>{w}d}" for c, w in zip(cols, col_ws))
+        print(f"{r:<{row_w}} | {vals} | {row_totals[r]:6d}")
+    print("-" * len(header))
+    foot = " | ".join(f"{col_totals[c]:>{w}d}" for c, w in zip(cols, col_ws))
+    print(f"{'total':<{row_w}} | {foot} | {len(entries):6d}")
+
+
+def print_stats(
+    entries: list[dict],
+    total_before_filter: int,
+    stat_by: list[str] | None = None,
+    stat_csv: Path | None = None,
+) -> None:
+    """フィルタ条件の選定に役立つクロス集計・組み合わせ統計を表示する。"""
+    n = len(entries)
+    n_exist = sum(1 for e in entries if e["exists"])
+    print(
+        f"=== generation_log 詳細統計: 対象 {n} / {total_before_filter} 枚 "
+        f"(実ファイル確認: {n_exist} 枚) ==="
+    )
+    if n == 0:
+        return
+
+    # バッチ別件数
+    by_run = Counter(e["run_tag"] for e in entries)
+    if len(by_run) > 1:
+        print("\n[バッチ別 (run_tag)]")
+        for tag, cnt in by_run.most_common():
+            print(f"  {tag:24s}: {cnt:5d} ({cnt / n * 100:5.1f}%)")
+
+    # 主要 3 つの 2 軸クロス集計マトリクス
+    _print_crosstab(entries, "framing", "angle")
+    _print_crosstab(entries, "orientation", "framing")
+    _print_crosstab(entries, "orientation", "angle")
+
+    # 任意軸（デフォルト: framing, orientation, angle）の組み合わせ一覧
+    axes = stat_by if stat_by else ["framing", "orientation", "angle"]
+    combo = Counter(
+        tuple(_normalize_token(e["slots"].get(ax)) for ax in axes)
+        for e in entries
+    )
+    label = " / ".join(axes)
+    print(f"\n=== 組み合わせ別件数 ({label}) 全 {len(combo)} パターン（上位 30） ===")
+    col_widths = [max(len(ax), max(len(k[i]) for k in combo)) for i, ax in enumerate(axes)]
+    for key_tuple, cnt in combo.most_common(30):
+        parts = " / ".join(f"{val:<{w}}" for val, w in zip(key_tuple, col_widths))
+        print(f"  {parts} : {cnt:4d} ({cnt / n * 100:4.1f}%)")
+
+    if stat_csv is not None:
+        stat_csv.parent.mkdir(parents=True, exist_ok=True)
+        with stat_csv.open("w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow([*axes, "count", "ratio_pct"])
+            for key_tuple, cnt in combo.most_common():
+                writer.writerow([*key_tuple, cnt, round(cnt / n * 100, 2)])
+        print(f"\n📄 統計 CSV を保存しました: {stat_csv}")
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="ComfyUI generation_log.json を使った生成画像の簡易フィルタリングツール"
@@ -250,6 +337,24 @@ def parse_args() -> argparse.Namespace:
         "--summary",
         action="store_true",
         help="スロット別の件数サマリーを表示して終了する",
+    )
+    parser.add_argument(
+        "--stat",
+        "--stats",
+        dest="stat",
+        action="store_true",
+        help="クロス集計表（framing×angle / orientation×framing / orientation×angle）と組み合わせ統計を表示する（フィルタ併用可）",
+    )
+    parser.add_argument(
+        "--stat-by",
+        default="",
+        help="--stat 時の組み合わせ集計軸（カンマ区切り。デフォルト: framing,orientation,angle）",
+    )
+    parser.add_argument(
+        "--stat-csv",
+        type=Path,
+        default=None,
+        help="--stat の組み合わせ集計結果を CSV ファイルへ書き出す",
     )
     parser.add_argument(
         "--dry-run",
@@ -338,7 +443,10 @@ def main() -> None:
         if vals:
             exclude_rules.append((k, vals))
 
-    only_existing = not args.include_missing and not (args.output_dir is None and args.dry_run)
+    stat_mode = bool(args.stat or args.stat_by or args.stat_csv)
+    only_existing = not args.include_missing and not (
+        args.output_dir is None and (args.dry_run or stat_mode)
+    )
     if args.output_dir is not None and not args.dry_run:
         only_existing = True
 
@@ -350,6 +458,20 @@ def main() -> None:
         prompt_excludes=args.prompt_excludes,
         only_existing=only_existing,
     )
+
+    if stat_mode:
+        stat_by = [s.strip() for s in args.stat_by.split(",") if s.strip()]
+        for s in stat_by:
+            if s not in SLOT_NAMES:
+                raise SystemExit(f"--stat-by に未知のスロット名があります: {s}")
+        print_stats(
+            entries=matched,
+            total_before_filter=len(entries),
+            stat_by=stat_by or None,
+            stat_csv=args.stat_csv,
+        )
+        if args.output_dir is None or args.dry_run:
+            return
 
     print(f"フィルタ結果: {len(matched)} / {len(entries)} 枚が一致")
     if matched:
