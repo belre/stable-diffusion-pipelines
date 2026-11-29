@@ -637,6 +637,7 @@ def export_vlm_accessory_review_html(
             {
                 "id": idx,
                 "file_name": str(r.file_name),
+                "file_path": str(r.file_path),
                 "leaf": str(r.leaf_path),
                 "ori": str(r.orientation),
                 "pass_all": bool(r.pass_all),
@@ -665,17 +666,26 @@ def export_vlm_accessory_review_html(
   body {{ margin:0; font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:var(--bg); color:var(--fg); }}
   header {{ position:sticky; top:0; z-index:20; background:#161922ee; border-bottom:1px solid var(--border); padding:12px 18px; display:flex; flex-wrap:wrap; gap:10px; align-items:center; }}
   header h1 {{ font-size:16px; margin:0; }}
-  select, input {{ background:#0f1117; color:var(--fg); border:1px solid var(--border); border-radius:6px; padding:6px 10px; font-size:13px; }}
+  select, input, button {{ background:#0f1117; color:var(--fg); border:1px solid var(--border); border-radius:6px; padding:6px 10px; font-size:13px; }}
+  button {{ cursor:pointer; font-weight:600; }}
+  button.dl {{ background:#1f6feb; border-color:#388bfd; color:#fff; }}
+  button.dl:hover {{ background:#388bfd; }}
   .stats {{ margin-left:auto; font-size:12px; color:var(--muted); }}
   .grid {{ display:grid; grid-template-columns:repeat(auto-fill, minmax(270px, 1fr)); gap:14px; padding:16px; }}
-  .card {{ background:var(--card); border:1px solid var(--border); border-radius:10px; overflow:hidden; }}
+  .card {{ background:var(--card); border:2px solid var(--border); border-radius:10px; overflow:hidden; display:flex; flex-direction:column; }}
+  .card.confirmed {{ border-color:#2ea04388; }}
+  .card.changed {{ box-shadow:0 0 0 2px #f2cc60aa; }}
   .thumb {{ position:relative; aspect-ratio:3/4; background:#0b0d12; cursor:zoom-in; }}
   .thumb img {{ width:100%; height:100%; object-fit:contain; }}
   .badge {{ position:absolute; top:8px; left:8px; padding:2px 7px; border-radius:4px; font-size:11px; font-weight:700; }}
   .badge.ok {{ background:var(--ok); color:#061a0e; }}
   .badge.ng {{ background:var(--ng); color:#1a0a0a; }}
-  .meta {{ padding:10px; font-size:11.5px; line-height:1.45; color:var(--muted); word-break:break-all; }}
+  .meta {{ padding:10px; font-size:11.5px; line-height:1.45; color:var(--muted); word-break:break-all; flex:1; }}
   .meta b {{ color:var(--fg); }}
+  .actions {{ padding:8px 10px; border-top:1px solid var(--border); display:flex; gap:8px; }}
+  .actions button {{ flex:1; padding:6px 8px; font-size:12px; }}
+  .actions button.keep-on {{ background:#238636; border-color:#2ea043; color:#fff; }}
+  .actions button.drop-on {{ background:#da3633; border-color:#f85149; color:#fff; }}
   .modal {{ position:fixed; inset:0; background:#000000dd; display:none; align-items:center; justify-content:center; z-index:50; }}
   .modal.open {{ display:flex; }}
   .modal img {{ max-width:90vw; max-height:86vh; object-fit:contain; }}
@@ -686,41 +696,55 @@ def export_vlm_accessory_review_html(
   <h1>{safe_title}</h1>
   <select id="statusF">
     <option value="all">すべて</option>
-    <option value="pass_all">PASS のみ</option>
-    <option value="ng">NG のみ</option>
+    <option value="pass_all">VLM PASS のみ</option>
+    <option value="confirmed">確定 PASS のみ</option>
+    <option value="ng">VLM NG のみ</option>
   </select>
-  <input id="qBox" type="text" placeholder="理由/向き/メモで検索 (例: wrong_right_armband)" size="36" />
+  <input id="qBox" type="text" placeholder="理由/向き/メモで検索 (例: missing_red_tie)" size="34" />
+  <button class="dl" id="dlBtn">📥 確定 PASS CSV を保存</button>
   <span class="stats" id="st"></span>
 </header>
 <main class="grid" id="grid"></main>
 <div class="modal" id="modal"><img id="mImg" src="" /></div>
 <script>
 const DATA = {data_json};
+const CONFIRMED = new Map(DATA.map(d => [d.id, !!d.pass_all]));
 const grid = document.getElementById("grid");
 const statusF = document.getElementById("statusF");
 const qBox = document.getElementById("qBox");
 const st = document.getElementById("st");
 const modal = document.getElementById("modal");
 const mImg = document.getElementById("mImg");
+const dlBtn = document.getElementById("dlBtn");
+
+function updateStats(shownCount) {{
+  let okCnt = 0;
+  for (const v of CONFIRMED.values()) if (v) okCnt++;
+  st.textContent = `表示: ${{shownCount}} / ${{DATA.length}} 枚 | 確定 PASS: ${{okCnt}} 枚`;
+}}
 
 function render() {{
   const sf = statusF.value;
   const q = qBox.value.trim().toLowerCase();
   const list = DATA.filter(d => {{
+    const isConf = CONFIRMED.get(d.id);
     if (sf === "pass_all" && !d.pass_all) return false;
+    if (sf === "confirmed" && !isConf) return false;
     if (sf === "ng" && d.pass_all) return false;
     if (q && !`${{d.file_name}} ${{d.leaf}} ${{d.ori}} ${{d.reasons}} ${{d.notes}}`.toLowerCase().includes(q)) return false;
     return true;
   }});
-  st.textContent = `表示: ${{list.length}} / ${{DATA.length}} 枚`;
+  updateStats(list.length);
   grid.innerHTML = "";
   for (const d of list) {{
+    const isConf = CONFIRMED.get(d.id);
+    const changed = isConf !== !!d.pass_all;
     const card = document.createElement("div");
-    card.className = "card";
+    card.className = `card ${{isConf ? "confirmed" : ""}} ${{changed ? "changed" : ""}}`;
     card.innerHTML = `
       <div class="thumb">
         <img src="${{d.img}}" loading="lazy" />
-        <span class="badge ${{d.pass_all ? "ok" : "ng"}}">${{d.pass_all ? "PASS" : "NG"}}</span>
+        <span class="badge ${{d.pass_all ? "ok" : "ng"}}">VLM: ${{d.pass_all ? "PASS" : "NG"}}</span>
       </div>
       <div class="meta">
         <b>${{d.file_name}}</b><br/>
@@ -729,11 +753,38 @@ function render() {{
         ${{d.notes ? `<span style="color:#cfe2ff">${{d.notes}}</span><br/>` : ""}}
         ${{d.reasons ? `<span style="color:#ff8a8a">${{d.reasons}}</span>` : ""}}
       </div>
+      <div class="actions">
+        <button class="btn-keep ${{isConf ? "keep-on" : ""}}">✅ 採用</button>
+        <button class="btn-drop ${{!isConf ? "drop-on" : ""}}">❌ 除外</button>
+      </div>
     `;
     card.querySelector(".thumb").onclick = () => {{ mImg.src = d.img; modal.classList.add("open"); }};
+    card.querySelector(".btn-keep").onclick = () => {{ CONFIRMED.set(d.id, true); render(); }};
+    card.querySelector(".btn-drop").onclick = () => {{ CONFIRMED.set(d.id, false); render(); }};
     grid.appendChild(card);
   }}
 }}
+
+function csvEsc(v) {{
+  const s = String(v ?? "");
+  return /[",\\n\\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}}
+
+dlBtn.onclick = () => {{
+  const header = ["file_name", "file_path", "leaf_path", "orientation", "vlm_pass", "confirmed_pass"];
+  const lines = [header.join(",")];
+  for (const d of DATA) {{
+    const isConf = CONFIRMED.get(d.id);
+    if (!isConf) continue;
+    lines.push([d.file_name, d.file_path, d.leaf, d.ori, d.pass_all, isConf].map(csvEsc).join(","));
+  }}
+  const blob = new Blob(["\\uFEFF" + lines.join("\\r\\n")], {{ type: "text/csv;charset=utf-8;" }});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "confirmed_pass.csv";
+  a.click();
+}};
+
 modal.onclick = () => modal.classList.remove("open");
 statusF.onchange = render;
 qBox.oninput = render;
