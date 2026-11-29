@@ -96,6 +96,8 @@ from .visualization import (
 )
 from .vlm_accessory_inspector import (
     DEFAULT_GEMINI_MODEL,
+    DEFAULT_TOKENHUB_BASE_URL,
+    DEFAULT_TOKENHUB_MODEL,
     GEMINI_RESPONSE_SCHEMA,
     MANIOL_ELVISH_VLM_SYSTEM_PROMPT,
     evaluate_vlm_golden_rules,
@@ -114,6 +116,8 @@ __all__ = [
     "DEFAULT_SCENE_FILTER_RULES",
     "DEFAULT_SCENE_ROUTING_CONFIG",
     "DEFAULT_TAXONOMY_CONFIG",
+    "DEFAULT_TOKENHUB_BASE_URL",
+    "DEFAULT_TOKENHUB_MODEL",
     "DEFAULT_VARIABLE_TAG_SLOTS",
     "DEFAULT_WD14_REPO",
     "DINOv2Embedder",

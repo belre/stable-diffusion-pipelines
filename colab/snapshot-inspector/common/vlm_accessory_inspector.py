@@ -31,6 +31,8 @@ import pandas as pd
 from PIL import Image
 
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEFAULT_TOKENHUB_BASE_URL = "https://tokenhub-intl.tencentcloudmaas.com/v1"
+DEFAULT_TOKENHUB_MODEL = "hy4"
 VLM_PROMPT_VERSION = "v3"
 
 # 事実抽出のみを VLM に依頼し、合否ルールは後段の Python で決定論的に行う
@@ -119,7 +121,7 @@ def _encode_image_jpeg_b64(image_path: str, max_side: int = 768, quality: int = 
 
 
 def _extract_json_object(text: str) -> dict:
-    text = text.strip()
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
     try:
         return json.loads(text)
     except json.JSONDecodeError:
@@ -189,10 +191,12 @@ def _call_openai_compatible_vision(
     model: str,
     system_prompt: str = MANIOL_ELVISH_VLM_SYSTEM_PROMPT,
     ref_b64: str | None = None,
-    timeout: float = 60.0,
+    reasoning_effort: str | None = None,
+    max_tokens: int = 4096,
+    timeout: float = 180.0,
 ) -> dict:
     """
-    OpenAI 互換 Vision API（Tencent TokenHub 無料枠のオープンウェイト VLM 等）を呼び出す。
+    OpenAI 互換 Vision API（Tencent TokenHub HY4 等の推論 VLM を含む）を呼び出す。
     """
     url = base_url.rstrip("/") + "/chat/completions"
     user_content: list[dict] = []
@@ -210,8 +214,9 @@ def _call_openai_compatible_vision(
         {
             "type": "text",
             "text": (
-                "【検査対象画像】以下のキーのみを含む JSON オブジェクトで回答してください:\n"
-                '{"armband_left":"present|absent|occluded","armband_right":"present|absent|occluded",'
+                "【検査対象画像】以下のキーのみを含む JSON オブジェクトのみで回答してください（マークダウンや前置き不要）:\n"
+                '{"braid_location_desc":"三つ編み位置の事実記述",'
+                '"armband_left":"present|absent|occluded","armband_right":"present|absent|occluded",'
                 '"braid_right":"present|absent|occluded","braid_left":"present|absent|occluded",'
                 '"pouch_left":"present|absent|occluded","pouch_right":"present|absent|occluded",'
                 '"pouch_count":0,"notes":"簡潔な日本語コメント"}'
@@ -222,14 +227,18 @@ def _call_openai_compatible_vision(
         {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{target_b64}"}}
     )
 
-    payload = {
+    payload: dict = {
         "model": model,
         "temperature": 0.0,
+        "max_tokens": int(max_tokens),
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_content},
         ],
     }
+    if reasoning_effort:
+        payload["reasoning_effort"] = reasoning_effort
+
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
@@ -242,7 +251,8 @@ def _call_openai_compatible_vision(
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         body = json.loads(resp.read().decode("utf-8"))
 
-    text = body["choices"][0]["message"]["content"]
+    msg = body["choices"][0]["message"]
+    text = msg.get("content") or ""
     return _extract_json_object(text)
 
 
@@ -353,6 +363,9 @@ def run_vlm_accessory_audit(
     allow_occluded_right_braid: bool = False,
     progress_every: int = 20,
     prompt_version: str = VLM_PROMPT_VERSION,
+    reasoning_effort: str | None = None,
+    max_tokens: int = 4096,
+    timeout: float = 180.0,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
     VLM API（Gemini / OpenAI 互換）で対象画像群の 3 アイテム状態を抽出し、
@@ -406,6 +419,7 @@ def run_vlm_accessory_audit(
                         api_key=api_key,
                         model=model,
                         ref_b64=ref_b64,
+                        timeout=timeout,
                     )
                 elif provider == "openai_compatible":
                     res = _call_openai_compatible_vision(
@@ -414,6 +428,9 @@ def run_vlm_accessory_audit(
                         base_url=str(base_url),
                         model=model,
                         ref_b64=ref_b64,
+                        reasoning_effort=reasoning_effort,
+                        max_tokens=max_tokens,
+                        timeout=timeout,
                     )
                 else:
                     raise ValueError(f"Unknown provider: {provider}")
