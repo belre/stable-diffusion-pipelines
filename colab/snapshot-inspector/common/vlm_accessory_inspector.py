@@ -31,21 +31,32 @@ import pandas as pd
 from PIL import Image
 
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+VLM_PROMPT_VERSION = "v2"
 
 # 事実抽出のみを VLM に依頼し、合否ルールは後段の Python で決定論的に行う
 MANIOL_ELVISH_VLM_SYSTEM_PROMPT = """あなたはアニメキャラクター「maniol-elvish」の服装・小物一貫性を厳密に検査する画像監査員です。
 与えられた画像（および任意で提示される基準画像）を見て、**キャラクター自身から見た左右（3D 解剖学的左右）** で以下の 3 アイテムの状態を正確に JSON で返してください。
 
 ### 重要: 左右の定義（画面の左右ではなく「キャラ自身の左右」）
-- キャラが**正面**を向いているとき: キャラの左腕・左腰は「画面の右側」、キャラの右頬は「画面の左側」になります。
-- キャラが**背面（後ろ姿）**のとき: キャラの左腕・左腰は「画面の左側」、キャラの右腕・右腰は「画面の右側」になります。
-- キャラが**右向き（side_right）**のとき: 画面手前に見える腕・腰は「キャラの右腕・右腰」で、左腕・左腰は体幹の奥に隠れる（occluded）ことが多いです。
+- **正面〜右斜め前（front / three_quarter_right）**:
+  - キャラの左腕・左腰は「画面の右側」、キャラの右腕・右腰は「画面の左側」。
+  - キャラの**右頬（`braid_right`）**は「画面の左側」、キャラの**左頬（`braid_left`）**は「画面の右側」。
+- **真右向き・横顔（side_right）— 最重要（三つ編みの左右誤認に厳重注意！）**:
+  - カメラ手前に見えている腕・腰・耳は、すべて**キャラ自身の右側（右腕・右腰・右耳）**です。
+  - 左腕・左腰は体幹の奥に隠れる（`occluded`）ことが多いです。
+  - **三つ編みの判定ルール（横顔で最も間違いやすい点）**:
+    - `braid_right`（キャラ自身の右頬側）: カメラ手前に見えている**右耳のすぐ前〜手前の頬（首の側面）**から垂れ下がっている場合のみ `"present"`。手前の耳・頬の付近に三つ編みが無ければ `"absent"` です。
+    - `braid_left`（キャラ自身の左頬側・反対側）: **顔の奥側（顎の下・喉の前・鼻や口に近い画面右側）**から垂れ下がっている三つ編みは、**キャラ自身の左頬側（`braid_left`）**です！横顔で「手前の耳の近くに三つ編みが無く、顎の下・首の前（顔の向こう側）に赤い留め具付きの三つ編みが垂れている」場合は、必ず `braid_right = "absent"`, `braid_left = "present"` としてください。
+- **背面・右振り返り（back / looking_back_right）**:
+  - キャラの左腕・左腰は「画面の左側」、キャラの右腕・右腰は「画面の右側」。
+  - キャラの**右頬（`braid_right`）**は「画面の右側（右振り返りで見える側）」、キャラの**左頬（`braid_left`）**は「画面の左側」。
 
 ### 検査対象アイテム（3 点）
 1. **腕飾り (armband)**: 緑の半袖のすぐ下の上腕に巻かれた「濃い茶色＋白いギザギザ模様のバンド」
    - `armband_left`: キャラ自身の**左腕**の状態 (`"present"` / `"absent"` / `"occluded"`)
    - `armband_right`: キャラ自身の**右腕**の状態 (`"present"` / `"absent"` / `"occluded"`)
 2. **サイド三つ編み (braid)**: 頬〜首横に垂れている「赤い留め具（帯）付きの細い三つ編み」
+   - `braid_location_desc`: まず最初に、赤い留め具付き三つ編みが「手前の耳のすぐ前か」「顔の奥側・顎の下/首の前か」「画面左側か右側か」を 1 文で事実記述してください。
    - `braid_right`: キャラ自身の**右頬側**の状態 (`"present"` / `"absent"` / `"occluded"`)
    - `braid_left`: キャラ自身の**左頬側**の状態 (`"present"` / `"absent"` / `"occluded"`)
 3. **腰ポーチ (pouch)**: 茶色のベルトに付いている「茶色の革ポーチ」
@@ -63,6 +74,7 @@ MANIOL_ELVISH_VLM_SYSTEM_PROMPT = """あなたはアニメキャラクター「m
 GEMINI_RESPONSE_SCHEMA: dict = {
     "type": "OBJECT",
     "properties": {
+        "braid_location_desc": {"type": "STRING"},
         "armband_left": {"type": "STRING", "enum": ["present", "absent", "occluded"]},
         "armband_right": {"type": "STRING", "enum": ["present", "absent", "occluded"]},
         "braid_right": {"type": "STRING", "enum": ["present", "absent", "occluded"]},
@@ -73,6 +85,7 @@ GEMINI_RESPONSE_SCHEMA: dict = {
         "notes": {"type": "STRING"},
     },
     "required": [
+        "braid_location_desc",
         "armband_left",
         "armband_right",
         "braid_right",
@@ -299,7 +312,7 @@ def evaluate_vlm_golden_rules(
     }
 
 
-def _load_jsonl_cache(cache_jsonl: Path) -> dict[str, dict]:
+def _load_jsonl_cache(cache_jsonl: Path, prompt_version: str = VLM_PROMPT_VERSION) -> dict[str, dict]:
     cache: dict[str, dict] = {}
     if not cache_jsonl.is_file():
         return cache
@@ -311,7 +324,8 @@ def _load_jsonl_cache(cache_jsonl: Path) -> dict[str, dict]:
             try:
                 obj = json.loads(line)
                 if "md5" in obj and "result" in obj:
-                    cache[str(obj["md5"])] = obj["result"]
+                    if obj.get("prompt_version") == prompt_version:
+                        cache[str(obj["md5"])] = obj["result"]
             except Exception:
                 continue
     return cache
@@ -332,6 +346,7 @@ def run_vlm_accessory_audit(
     allow_occluded_left_arm: bool = True,
     allow_occluded_right_braid: bool = False,
     progress_every: int = 20,
+    prompt_version: str = VLM_PROMPT_VERSION,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
     VLM API（Gemini / OpenAI 互換）で対象画像群の 3 アイテム状態を抽出し、
@@ -343,7 +358,7 @@ def run_vlm_accessory_audit(
 
     cache_path = Path(cache_jsonl_path)
     cache_path.parent.mkdir(parents=True, exist_ok=True)
-    cached = _load_jsonl_cache(cache_path)
+    cached = _load_jsonl_cache(cache_path, prompt_version=prompt_version)
 
     ref_b64 = (
         _encode_image_jpeg_b64(reference_image_path, max_side=max_side)
@@ -431,6 +446,7 @@ def run_vlm_accessory_audit(
                                     "md5": md5,
                                     "provider": provider,
                                     "model": model,
+                                    "prompt_version": prompt_version,
                                     "ts": datetime.now(timezone.utc).isoformat(),
                                     "result": res,
                                 },
@@ -472,6 +488,7 @@ def run_vlm_accessory_audit(
                     "pouch_left": "error",
                     "pouch_right": "error",
                     "pouch_count": -1,
+                    "braid_location_desc": "",
                     "notes": "",
                 }
             )
@@ -494,6 +511,7 @@ def run_vlm_accessory_audit(
                 "pouch_left": res.get("pouch_left", ""),
                 "pouch_right": res.get("pouch_right", ""),
                 "pouch_count": int(res.get("pouch_count", 0) or 0),
+                "braid_location_desc": str(res.get("braid_location_desc", "")),
                 "notes": str(res.get("notes", "")),
             }
         )
@@ -541,6 +559,9 @@ def export_vlm_accessory_review_html(
             )
         except Exception:
             pass
+        braid_desc = str(getattr(r, "braid_location_desc", "") or "").strip()
+        notes_text = str(r.notes or "").strip()
+        combined_notes = f"[三つ編み位置] {braid_desc} / {notes_text}" if braid_desc else notes_text
         cards.append(
             {
                 "id": idx,
@@ -555,7 +576,7 @@ def export_vlm_accessory_review_html(
                     f"Braid(R={r.braid_right}, L={r.braid_left}) | "
                     f"Pouch(L={r.pouch_left}, R={r.pouch_right}, n={r.pouch_count})"
                 ),
-                "notes": str(r.notes or ""),
+                "notes": combined_notes,
                 "img": b64,
             }
         )
