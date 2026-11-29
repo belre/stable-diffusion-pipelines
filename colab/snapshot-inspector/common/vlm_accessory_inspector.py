@@ -138,6 +138,24 @@ def _extract_json_object(text: str) -> dict:
         raise
 
 
+def list_gemini_models(api_key: str, timeout: float = 30.0) -> list[str]:
+    """
+    指定した Gemini API キーで利用可能な generateContent 対応モデル一覧を返す。
+    """
+    url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
+    req = urllib.request.Request(url, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+    models = []
+    for m in body.get("models", []):
+        methods = m.get("supportedGenerationMethods") or []
+        if "generateContent" in methods:
+            name = str(m.get("name", "")).replace("models/", "")
+            if name:
+                models.append(name)
+    return sorted(models)
+
+
 def _call_gemini_vision(
     target_b64: str,
     api_key: str,

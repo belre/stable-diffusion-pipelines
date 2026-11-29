@@ -102,6 +102,7 @@ from .vlm_accessory_inspector import (
     MANIOL_ELVISH_VLM_SYSTEM_PROMPT,
     evaluate_vlm_golden_rules,
     export_vlm_accessory_review_html,
+    list_gemini_models,
     run_vlm_accessory_audit,
 )
 
@@ -162,6 +163,7 @@ __all__ = [
     "flip_scene_label",
     "get_onnx_device_config",
     "init_wholebody",
+    "list_gemini_models",
     "list_image_files",
     "load_accessory_detectors",
     "load_scene_classifier_bundle",
