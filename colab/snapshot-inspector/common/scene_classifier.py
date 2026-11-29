@@ -44,6 +44,7 @@ DEFAULT_SCENE_ROUTING_CONFIG: dict = {
     "sitting_threshold": 0.50,
     "twisted_threshold": 0.50,
     "dutch_threshold": 0.50,
+    "jumping_threshold": 0.50,
     # True の場合、複数修飾がしきい値を超えたらスコアが最も高い 1 つだけ採用する
     "exclusive_modifier": True,
 }
@@ -71,12 +72,12 @@ def prepare_scene_dataset(
     """
     `discover_labeled_dataset()` の出力からシーン分類用データセットを作成する。
     `broken_anatomy` / `lower_body` / `mid_body` などを除外し、
-    フラットな `base_scene` と独立 2 値フラグ (`is_sitting`, `is_twisted`, `is_dutch`) を付与する。
+    フラットな `base_scene` と独立 2 値フラグ (`is_sitting`, `is_twisted`, `is_dutch`, `is_jumping`) を付与する。
 
     Returns
     -------
     train_df : pd.DataFrame
-        学習対象の DataFrame（`base_scene`, `is_sitting`, `is_twisted`, `is_dutch` 列付き）
+        学習対象の DataFrame（`base_scene`, `is_sitting`, `is_twisted`, `is_dutch`, `is_jumping` 列付き）
     excluded_df : pd.DataFrame
         除外された特殊クラスの DataFrame
     """
@@ -94,13 +95,14 @@ def prepare_scene_dataset(
         + "/"
         + train_df["label_camera_angle"].astype(str)
     )
-    # `<angle>__sitting`, `<angle>__dutch`, `<angle>__sitting__dutch` 等すべてに対応
+    # `<angle>__sitting`, `<angle>__dutch`, `<angle>__jumping`, 複数修飾等すべてに対応
     mod_sets = train_df["label_angle_posture"].astype(str).apply(
         lambda s: set(s.split("__")[1:]) if "__" in s else set()
     )
     train_df["is_sitting"] = mod_sets.apply(lambda m: int("sitting" in m))
     train_df["is_twisted"] = mod_sets.apply(lambda m: int("twisted" in m))
     train_df["is_dutch"] = mod_sets.apply(lambda m: int("dutch" in m or "dutch_angle" in m))
+    train_df["is_jumping"] = mod_sets.apply(lambda m: int("jumping" in m or "airborne" in m))
     return train_df, excluded_df
 
 
@@ -2076,3 +2078,351 @@ def train_scene_classifier_bundle_v2(
         f"mode={feature_mode}, model={model_name}, wd14_tags={len(selected_wd14_names)})"
     )
     return bundle
+
+
+# ============================================================================
+# 目視レビュー支援（ノートブック内 OOF グリッド表示 + インタラクティブ HTML レポート）
+# ============================================================================
+
+def _diff_axes_label(label_a: str, label_b: str) -> str:
+    pa = str(label_a).split("/")
+    pb = str(label_b).split("/")
+    diffs = []
+    if len(pa) > 0 and len(pb) > 0 and pa[0] != pb[0]:
+        diffs.append("orientation")
+    if len(pa) > 1 and len(pb) > 1 and pa[1] != pb[1]:
+        diffs.append("framing")
+    if len(pa) > 2 and len(pb) > 2 and pa[2] != pb[2]:
+        diffs.append("angle")
+    return "+".join(diffs) if diffs else "same"
+
+
+def show_oof_review_thumbnails(
+    oof_df: pd.DataFrame,
+    only_wrong: bool = True,
+    filter_true: str | None = None,
+    filter_pred: str | None = None,
+    diff_axis: str | None = None,
+    n: int = 12,
+    cols: int = 4,
+    sort_by: str = "prob_desc",
+) -> None:
+    """
+    OOF 評価結果から「ラベル見直し候補（現在ラベル != モデル予測）」をノートブック内で大きく一覧表示する。
+    `sort_by="prob_desc"` にすると、モデルが高い確信度で別ラベルと判定した画像（入れ間違い・新クラス候補）が先頭に来る。
+    """
+    sub = oof_df.copy()
+    if only_wrong and "oof_correct" in sub.columns:
+        sub = sub[~sub["oof_correct"]]
+    if filter_true:
+        sub = sub[sub["base_scene"].astype(str).str.contains(filter_true, regex=False)]
+    if filter_pred:
+        sub = sub[sub["oof_pred"].astype(str).str.contains(filter_pred, regex=False)]
+    if diff_axis:
+        axes_col = [
+            _diff_axes_label(a, b)
+            for a, b in zip(sub["base_scene"].astype(str), sub["oof_pred"].astype(str))
+        ]
+        sub = sub.assign(_diff_axis=axes_col)
+        sub = sub[sub["_diff_axis"].str.contains(diff_axis, regex=False)]
+
+    if len(sub) == 0:
+        print("該当する画像がありません。")
+        return
+
+    if sort_by == "prob_desc":
+        sub = sub.sort_values("oof_prob", ascending=False)
+    elif sort_by == "prob_asc":
+        sub = sub.sort_values("oof_prob", ascending=True)
+    elif sort_by == "margin_asc" and "oof_margin" in sub.columns:
+        sub = sub.sort_values("oof_margin", ascending=True)
+
+    sub = sub.head(n)
+    rows_n = math.ceil(len(sub) / cols)
+    fig, axes = plt.subplots(rows_n, cols, figsize=(cols * 4.2, rows_n * 5.0))
+    axes_flat = np.atleast_1d(axes).ravel()
+
+    for ax in axes_flat:
+        ax.axis("off")
+
+    for ax, row in zip(axes_flat, sub.itertuples(index=False)):
+        img = Image.open(row.file_path).convert("RGB")
+        ax.imshow(img)
+        cur_leaf = getattr(row, "leaf_path", row.base_scene)
+        title = (
+            f"{row.file_name}\n"
+            f"CUR : {cur_leaf}\n"
+            f"PRED: {row.oof_pred} ({row.oof_prob:.2f})\n"
+            f"TOP2: {row.oof_top2_label} ({row.oof_top2_prob:.2f})"
+        )
+        ax.set_title(title, fontsize=8)
+
+    plt.tight_layout()
+    plt.show()
+
+
+def export_review_html(
+    df: pd.DataFrame,
+    output_html: str,
+    title: str = "Scene Classifier Visual Review",
+    max_items: int = 300,
+    thumb_max_width: int = 360,
+    jpeg_quality: int = 82,
+) -> str:
+    """
+    OOF 評価結果 (`oof_df`) または推論結果 (`pred_df`) から、
+    Windows ローカル / Colab / RunPod どこでもブラウザで快適に目視確認・チェックリスト書き出しができる
+    自己完結型 HTML レビューレポートを生成する。
+
+    - 画像は軽量 JPEG base64 として埋め込むため、ファイルを移動してもリンク切れしない。
+    - ブラウザ上でフィルタ（誤分類/uncertain/軸違い/キーワード検索）、クリック拡大、
+      チェックした見直し対象の `relabel_checklist.csv` ダウンロードが可能。
+    """
+    import base64
+    import html as html_lib
+    import io
+
+    is_oof = "oof_pred" in df.columns
+    work = df.copy()
+
+    if is_oof:
+        # 誤分類を先頭にし、確信度が高い順（入れ間違い・新クラス候補順）に並べる
+        work["_is_issue"] = ~work["oof_correct"].astype(bool)
+        work = work.sort_values(["_is_issue", "oof_prob"], ascending=[False, False])
+    else:
+        work["_is_issue"] = work["route"].astype(str) != "classified"
+        work = work.sort_values(["_is_issue", "confidence"], ascending=[False, True])
+
+    work = work.head(max_items).reset_index(drop=True)
+
+    cards_data = []
+    for idx, row in enumerate(work.itertuples(index=False)):
+        fpath = str(row.file_path)
+        b64_uri = ""
+        try:
+            with Image.open(fpath) as im:
+                im = im.convert("RGB")
+                if im.width > thumb_max_width:
+                    new_h = max(1, int(im.height * thumb_max_width / im.width))
+                    im = im.resize((thumb_max_width, new_h), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                im.save(buf, format="JPEG", quality=jpeg_quality)
+                b64_uri = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+        except Exception:
+            b64_uri = ""
+
+        if is_oof:
+            cur_label = str(getattr(row, "leaf_path", row.base_scene))
+            pred_label = str(row.oof_pred)
+            top2_label = str(getattr(row, "oof_top2_label", ""))
+            conf = float(row.oof_prob)
+            top2_conf = float(getattr(row, "oof_top2_prob", 0.0))
+            is_issue = not bool(row.oof_correct)
+            diff_axis = _diff_axes_label(str(row.base_scene), pred_label)
+            status_tag = "MISMATCH" if is_issue else "OK"
+            extra = (
+                f"sit={float(getattr(row, 'oof_sitting_prob', 0.0)):.2f} "
+                f"twi={float(getattr(row, 'oof_twisted_prob', 0.0)):.2f}"
+            )
+        else:
+            cur_label = str(getattr(row, "final_leaf", ""))
+            pred_label = str(getattr(row, "predicted_leaf", ""))
+            top2_label = str(getattr(row, "top2_base_scene", ""))
+            conf = float(row.confidence)
+            top2_conf = float(getattr(row, "top2_confidence", 0.0))
+            is_issue = str(row.route) != "classified"
+            diff_axis = _diff_axes_label(str(getattr(row, "predicted_base_scene", "")), top2_label)
+            status_tag = str(row.route).upper()
+            extra = str(getattr(row, "reason", ""))
+
+        cards_data.append(
+            {
+                "id": idx,
+                "file_name": str(row.file_name),
+                "file_path": fpath.replace("\\", "/"),
+                "cur_label": cur_label,
+                "pred_label": pred_label,
+                "top2_label": top2_label,
+                "conf": round(conf, 4),
+                "top2_conf": round(top2_conf, 4),
+                "is_issue": is_issue,
+                "status": status_tag,
+                "diff_axis": diff_axis,
+                "extra": extra,
+                "img": b64_uri,
+            }
+        )
+
+    data_json = json.dumps(cards_data, ensure_ascii=False)
+    safe_title = html_lib.escape(title)
+    mode_label = "OOF Label Audit" if is_oof else "Inference Review"
+
+    html_doc = f"""<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>{safe_title}</title>
+<style>
+  :root {{ --bg:#12141a; --card:#1b1f29; --fg:#e8ecf2; --muted:#9aa5b5; --accent:#4ea1ff; --warn:#ff6b6b; --ok:#4cd97b; --border:#2b3242; }}
+  * {{ box-sizing:border-box; }}
+  body {{ margin:0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--fg); }}
+  header {{ position:sticky; top:0; z-index:20; background:#161922ee; backdrop-filter:blur(8px); border-bottom:1px solid var(--border); padding:12px 18px; display:flex; flex-wrap:wrap; gap:10px; align-items:center; }}
+  header h1 {{ font-size:16px; margin:0 12px 0 0; }}
+  .ctrl {{ display:flex; flex-wrap:wrap; gap:8px; align-items:center; flex:1; }}
+  input[type="text"], select {{ background:#0f1117; color:var(--fg); border:1px solid var(--border); border-radius:6px; padding:6px 10px; font-size:13px; }}
+  button {{ background:var(--accent); color:#0b1018; border:none; border-radius:6px; padding:7px 12px; font-weight:600; cursor:pointer; font-size:13px; }}
+  button.secondary {{ background:#2a3142; color:var(--fg); }}
+  .stats {{ font-size:12px; color:var(--muted); margin-left:auto; }}
+  .grid {{ display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:14px; padding:16px; }}
+  .card {{ background:var(--card); border:1px solid var(--border); border-radius:10px; overflow:hidden; display:flex; flex-direction:column; }}
+  .card.checked {{ border-color:var(--accent); box-shadow:0 0 0 2px #4ea1ff55; }}
+  .thumb-wrap {{ position:relative; background:#0b0d12; aspect-ratio:3/4; display:flex; align-items:center; justify-content:center; cursor:zoom-in; overflow:hidden; }}
+  .thumb-wrap img {{ width:100%; height:100%; object-fit:contain; }}
+  .badge {{ position:absolute; top:8px; left:8px; font-size:11px; font-weight:700; padding:2px 7px; border-radius:4px; }}
+  .badge.issue {{ background:var(--warn); color:#1a0a0a; }}
+  .badge.ok {{ background:var(--ok); color:#061a0e; }}
+  .meta {{ padding:10px; font-size:12px; line-height:1.45; display:flex; flex-direction:column; gap:4px; }}
+  .fname {{ font-weight:600; color:#fff; word-break:break-all; }}
+  .lbl {{ color:var(--muted); word-break:break-all; }}
+  .lbl b {{ color:var(--fg); }}
+  .check-row {{ display:flex; align-items:center; gap:6px; margin-top:6px; padding-top:6px; border-top:1px solid var(--border); }}
+  .note-input {{ width:100%; font-size:11px; padding:4px 6px; }}
+  .modal {{ position:fixed; inset:0; background:#000000dd; display:none; align-items:center; justify-content:center; z-index:50; padding:24px; }}
+  .modal.open {{ display:flex; }}
+  .modal-inner {{ max-width:92vw; max-height:92vh; display:flex; flex-direction:column; align-items:center; gap:10px; }}
+  .modal-inner img {{ max-width:90vw; max-height:80vh; object-fit:contain; border-radius:8px; }}
+  .modal-cap {{ font-size:13px; color:#fff; text-align:center; }}
+</style>
+</head>
+<body>
+<header>
+  <h1>{safe_title} ({mode_label})</h1>
+  <div class="ctrl">
+    <select id="statusFilter">
+      <option value="issues">問題/要確認のみ</option>
+      <option value="all">すべて表示</option>
+      <option value="checked">チェック済みのみ</option>
+    </select>
+    <select id="axisFilter">
+      <option value="all">全軸</option>
+      <option value="orientation">orientation 違い</option>
+      <option value="framing">framing 違い</option>
+      <option value="angle">angle 違い</option>
+    </select>
+    <input id="searchBox" type="text" placeholder="クラス名 / ファイル名で絞り込み..." size="28" />
+    <button id="exportBtn">チェック済みを CSV 出力 (0)</button>
+    <button id="clearBtn" class="secondary">チェック解除</button>
+    <span class="stats" id="statsText"></span>
+  </div>
+</header>
+<main class="grid" id="grid"></main>
+<div class="modal" id="modal">
+  <div class="modal-inner">
+    <img id="modalImg" src="" />
+    <div class="modal-cap" id="modalCap"></div>
+  </div>
+</div>
+<script>
+const DATA = {data_json};
+const checkedIds = new Set();
+const notes = {{}};
+const grid = document.getElementById("grid");
+const statusFilter = document.getElementById("statusFilter");
+const axisFilter = document.getElementById("axisFilter");
+const searchBox = document.getElementById("searchBox");
+const exportBtn = document.getElementById("exportBtn");
+const clearBtn = document.getElementById("clearBtn");
+const statsText = document.getElementById("statsText");
+const modal = document.getElementById("modal");
+const modalImg = document.getElementById("modalImg");
+const modalCap = document.getElementById("modalCap");
+
+function updateExportBtn() {{
+  exportBtn.textContent = `チェック済みを CSV 出力 (${{checkedIds.size}})`;
+}}
+
+function render() {{
+  const st = statusFilter.value;
+  const ax = axisFilter.value;
+  const q = searchBox.value.trim().toLowerCase();
+  const filtered = DATA.filter(d => {{
+    if (st === "issues" && !d.is_issue) return false;
+    if (st === "checked" && !checkedIds.has(d.id)) return false;
+    if (ax !== "all" && !d.diff_axis.includes(ax)) return false;
+    if (q) {{
+      const hay = `${{d.file_name}} ${{d.cur_label}} ${{d.pred_label}} ${{d.top2_label}} ${{d.extra}}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }}
+    return true;
+  }});
+  statsText.textContent = `表示: ${{filtered.length}} / 全 ${{DATA.length}} 枚`;
+  grid.innerHTML = "";
+  for (const d of filtered) {{
+    const card = document.createElement("div");
+    card.className = "card" + (checkedIds.has(d.id) ? " checked" : "");
+    card.innerHTML = `
+      <div class="thumb-wrap">
+        <img src="${{d.img}}" loading="lazy" />
+        <span class="badge ${{d.is_issue ? "issue" : "ok"}}">${{d.status}} (${{d.conf.toFixed(2)}})</span>
+      </div>
+      <div class="meta">
+        <div class="fname">${{d.file_name}}</div>
+        <div class="lbl">CUR : <b>${{d.cur_label}}</b></div>
+        <div class="lbl">PRED: <b>${{d.pred_label}}</b> (${{d.conf.toFixed(2)}})</div>
+        <div class="lbl">TOP2: ${{d.top2_label}} (${{d.top2_conf.toFixed(2)}}) [${{d.diff_axis}}]</div>
+        ${{d.extra ? `<div class="lbl">${{d.extra}}</div>` : ""}}
+        <div class="check-row">
+          <input type="checkbox" id="chk_${{d.id}}" ${{checkedIds.has(d.id) ? "checked" : ""}} />
+          <label for="chk_${{d.id}}">見直し対象</label>
+        </div>
+        <input class="note-input" type="text" placeholder="メモ（例: back へ移動 / __dutch 追加）" value="${{(notes[d.id] || "").replace(/"/g, "&quot;")}}" />
+      </div>
+    `;
+    card.querySelector(".thumb-wrap").onclick = () => {{
+      modalImg.src = d.img;
+      modalCap.textContent = `${{d.file_name}} | CUR: ${{d.cur_label}} -> PRED: ${{d.pred_label}} (${{d.conf.toFixed(2)}}) | ${{d.file_path}}`;
+      modal.classList.add("open");
+    }};
+    const chk = card.querySelector(`#chk_${{d.id}}`);
+    chk.onchange = () => {{
+      if (chk.checked) checkedIds.add(d.id); else checkedIds.delete(d.id);
+      card.classList.toggle("checked", chk.checked);
+      updateExportBtn();
+    }};
+    const noteEl = card.querySelector(".note-input");
+    noteEl.oninput = () => {{ notes[d.id] = noteEl.value; }};
+    grid.appendChild(card);
+  }}
+  updateExportBtn();
+}}
+
+modal.onclick = () => modal.classList.remove("open");
+document.addEventListener("keydown", e => {{ if (e.key === "Escape") modal.classList.remove("open"); }});
+statusFilter.onchange = render;
+axisFilter.onchange = render;
+searchBox.oninput = render;
+clearBtn.onclick = () => {{ checkedIds.clear(); render(); }};
+exportBtn.onclick = () => {{
+  const rows = [["file_name","file_path","current_label","predicted_label","confidence","top2_label","diff_axis","note"]];
+  for (const d of DATA) {{
+    if (!checkedIds.has(d.id)) continue;
+    rows.push([d.file_name, d.file_path, d.cur_label, d.pred_label, d.conf, d.top2_label, d.diff_axis, notes[d.id] || ""]);
+  }}
+  const csv = "\\uFEFF" + rows.map(r => r.map(v => `"${{String(v).replace(/"/g, '""')}}"`).join(",")).join("\\n");
+  const blob = new Blob([csv], {{ type: "text/csv;charset=utf-8;" }});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "relabel_checklist.csv";
+  a.click();
+}};
+render();
+</script>
+</body>
+</html>
+"""
+    out_path = Path(output_html)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(html_doc, encoding="utf-8")
+    print(f"🌐 目視レビュー用 HTML を生成しました: {out_path} ({len(cards_data)} 枚埋め込み)")
+    return str(out_path)
