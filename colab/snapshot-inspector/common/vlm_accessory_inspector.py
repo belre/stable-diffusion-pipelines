@@ -33,56 +33,60 @@ from PIL import Image
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 DEFAULT_TOKENHUB_BASE_URL = "https://tokenhub-intl.tencentcloudmaas.com/v1"
 DEFAULT_TOKENHUB_MODEL = "hy4"
-VLM_PROMPT_VERSION = "v4"
+VLM_PROMPT_VERSION = "v5_en"
 
-# 事実抽出のみを VLM に依頼し、合否ルールは後段の Python で決定論的に行う
-MANIOL_ELVISH_VLM_SYSTEM_PROMPT = """あなたはアニメキャラクター「maniol-elvish」の服装・小物一貫性を厳密に検査する画像監査員です。
-与えられた画像（および任意で提示される基準画像）を見て、**キャラクター自身から見た左右（3D 解剖学的左右）** で以下の 3 アイテムの状態を正確に JSON で返してください。
+# Fact extraction only in English for stronger VLM spatial grounding; pass/fail rules stay deterministic in Python.
+MANIOL_ELVISH_VLM_SYSTEM_PROMPT = """You are a strict visual consistency auditor for the anime character "maniol-elvish".
+Inspect the target image (and optional reference image) and report the exact state of 3 asymmetric accessories using the **CHARACTER'S OWN 3D ANATOMICAL LEFT / RIGHT** (never confuse viewer's left/right with the character's anatomical left/right).
 
-### 重要: 左右の定義（「体」と「頭（顔）」の向きを分けて判断すること！）
+### CRITICAL: Separate BODY orientation from HEAD/FACE orientation!
 
-#### A. 体（腕飾り・腰ポーチ）の左右
-- **正面〜右斜め前（front / three_quarter_right）**:
-  - キャラの**左腕・左腰** ＝ 画面の**右側** / キャラの**右腕・右腰** ＝ 画面の**左側**。
-- **真右向き（side_right）**:
-  - カメラ手前に見えている腕・腰 ＝ キャラの**右腕・右腰**。左腕・左腰は体幹の奥に隠れる（`occluded`）ことが多い。
-- **背面・右振り返り（back / looking_back_right）**:
-  - 体は後ろ向きなので、キャラの**左腕・左腰** ＝ 画面の**左側**、キャラの**右腕・右腰** ＝ 画面の**右側**。
-  - **注意**: 後ろ姿・振り返りで画面左側の緑の袖の下から**左腕の上腕の肌が少しでも見えている場合**、腕飾りが無ければ `"occluded"` ではなく必ず `"absent"` としてください（上腕が体幹やフレーム外に完全に隠れて一切見えない場合のみ `"occluded"`）。
+#### A. BODY (armband & belt pouch) — character's anatomical left/right
+- **Front / three-quarter front (`front`, `three_quarter_right`)**:
+  - Character's LEFT arm & LEFT hip = **viewer's RIGHT**.
+  - Character's RIGHT arm & RIGHT hip = **viewer's LEFT**.
+- **Right-facing profile (`side_right`)**:
+  - The arm and hip closest to the camera = character's **RIGHT** arm & **RIGHT** hip.
+  - Character's LEFT arm & LEFT hip are usually behind the torso (`"occluded"`).
+- **Back / looking back over shoulder (`back`, `looking_back_right`)**:
+  - The torso faces away from the camera, so character's **LEFT** arm & **LEFT** hip = **viewer's LEFT**, and character's **RIGHT** arm & **RIGHT** hip = **viewer's RIGHT**.
+  - **Strict upper-arm visibility rule**: In back / looking-back views, if ANY bare skin of the left upper arm below the green short sleeve is visible on the viewer's left and has NO armband, you MUST output `armband_left = "absent"` (NOT `"occluded"`). Use `"occluded"` ONLY if the upper arm is completely hidden behind the torso or cropped out of frame.
 
-#### B. 頭・顔（サイド三つ編み & 赤い髪留め）の左右 — 最重要（誤認厳禁！）
-- **顔（目・鼻・口）が見えている構図はすべて共通（正面・斜め・横顔 `side_right`・振り返り `looking_back_right` すべて！）**:
-  - 振り返り（`looking_back_right`）では体は後ろ向きでも、**頭は回転してカメラ側（正面〜右横向き）を向いています**。
-  - したがって、**顔が見えているときは常に**：
-    - `braid_right`（キャラ自身の**右頬側**）＝ **画面左側**、または横顔でカメラ手前に見えている**右耳のすぐ前〜手前の頬**にある三つ編み。手前の耳・画面左側の頬に無ければ `"absent"`。
-    - `braid_left`（キャラ自身の**左頬側・反対側**）＝ **画面右側**、または**顔の奥側（顎の下・喉の前・右肩寄り）**から垂れている三つ編み。横顔や右振り返りで画面右側（顎の下・右肩の上）に三つ編みが見える場合は、必ず `braid_left = "present"`（手前の耳側に無ければ `braid_right = "absent"`）としてください。
-- **完全な後ろ頭（目も顔も一切見えない純粋な `back`）のみ**:
-  - キャラの右頬（`braid_right`）＝ 画面の右側、キャラの左頬（`braid_left`）＝ 画面の左側。
-- **赤い髪留めの厳密チェック（超重要！）**:
-  - 耳の上〜横に「編み込み・三つ編み本体だけ」描かれていて**赤い髪留め（赤い帯・赤い紐・赤いリボン）が欠落している失敗画像が多発**します。
-  - **必ず三つ編み本体 (`braid_right`) と赤い髪留め (`braid_right_red_tie`) を別々に判定してください。**
-  - **エルフ耳の内側の赤み・ピンク色や影を「赤い髪留め」と絶対に混同しないでください。** 三つ編みの毛束に巻かれた赤い帯・紐・リボンがはっきり視認できる場合のみ `braid_right_red_tie = "present"`、編み込みだけで赤い留め具が見えない場合は必ず `"absent"` としてください。
+#### B. HEAD / FACE (side braid & red hair tie) — MOST CRITICAL
+- **Whenever the character's FACE (eyes/nose/mouth) is visible** — including front, three-quarter, right-facing profile (`side_right`), AND looking back over her right shoulder (`looking_back_right`):
+  - Even when the torso faces away (`looking_back_right`), the **head is rotated to face the camera / right**.
+  - Therefore, whenever the face is visible:
+    - `braid_right` (character's **anatomical RIGHT cheek/ear side**) = on the **viewer's LEFT** side of her face, OR in a right-facing profile, originating directly in front of / right below the **near visible right ear**. If there is no braid on the viewer's-left / near-ear side, mark `braid_right = "absent"`.
+    - `braid_left` (character's **anatomical LEFT cheek side**) = on the **viewer's RIGHT** side of her face, OR in a right-facing profile / looking-back view, hanging down from the **far cheek (underneath the chin, in front of the throat, or above the viewer's-right shoulder)**. NEVER mistake a braid hanging under the chin from the far cheek for `braid_right`!
+- **Pure back-of-head only (face/eyes completely invisible)**:
+  - `braid_right` = viewer's RIGHT side of head; `braid_left` = viewer's LEFT side of head.
 
-### 検査対象アイテム（3 点）
-1. **腕飾り (armband)**: 緑の半袖のすぐ下の上腕に巻かれた「濃い茶色＋白いギザギザ模様のバンド」
-   - `armband_left`: キャラ自身の**左腕**の状態 (`"present"` / `"absent"` / `"occluded"`)
-   - `armband_right`: キャラ自身の**右腕**の状態 (`"present"` / `"absent"` / `"occluded"`)
-2. **サイド三つ編み (braid) & 赤い髪留め (red_tie)**: 頬〜首横に垂れている「赤い留め具（帯）付きの細い三つ編み」
-   - `braid_location_desc`: まず最初に、①三つ編みが画面左側（手前の耳のすぐ前）か画面右側（顔の奥側・顎の下/右肩側）か、②その三つ編みの毛束に「赤い留め具（赤い帯・紐）」が実際に付いているか（耳の赤みと区別して）を 1〜2 文で事実記述してください。
-   - `braid_right`: キャラ自身の**右頬側**の三つ編み本体の状態 (`"present"` / `"absent"` / `"occluded"`)
-   - `braid_right_red_tie`: キャラ自身の**右頬側三つ編みに付いている赤い髪留め（赤い帯・紐）**の状態 (`"present"` / `"absent"` / `"occluded"`)
-   - `braid_left`: キャラ自身の**左頬側**の三つ編みの状態 (`"present"` / `"absent"` / `"occluded"`)
-3. **腰ポーチ (pouch)**: 茶色のベルトに付いている「茶色の革ポーチ」
-   - `pouch_left`: キャラ自身の**左腰**の状態 (`"present"` / `"absent"` / `"occluded"`)
-   - `pouch_right`: キャラ自身の**右腰**の状態 (`"present"` / `"absent"` / `"occluded"`)
-   - `pouch_count`: 画像内に見える革ポーチの合計個数 (整数: 0, 1, 2, ...)
+#### C. RED HAIR TIE (`braid_right_red_tie`) — DO NOT HALLUCINATE
+- Many failed images draw a small bare braid above/beside the ear **WITHOUT** a red hair tie.
+- Always judge the braid hair strand (`braid_right`) and the red tie (`braid_right_red_tie`) **independently**.
+- **NEVER confuse the pinkish-red inner ear of the pointed elf ear (or skin/shadows) with a red hair tie!**
+- Mark `braid_right_red_tie = "present"` ONLY if a distinct **red ribbon, red band, or red cord tied around the braid hair strand itself** is clearly visible. If the braid has no red tie, you MUST mark `braid_right_red_tie = "absent"`.
 
-### 状態の定義
-- `"present"`: 該当部位にそのアイテムがはっきり確認できる
-- `"absent"`: 該当部位（上腕・頬・腰・三つ編み先端）が画面内に少しでも見えており、そのアイテムが付いていないことが確認できる
-- `"occluded"`: 該当部位が体の裏・髪・フレーム外に完全に隠れていて確認できない
+### Items to inspect
+1. **Armband (`armband`)**: Dark brown band with a white zigzag pattern worn on the upper arm just below the green short sleeve.
+   - `armband_left`: character's anatomical **LEFT** upper arm (`"present"` / `"absent"` / `"occluded"`)
+   - `armband_right`: character's anatomical **RIGHT** upper arm (`"present"` / `"absent"` / `"occluded"`)
+2. **Side braid (`braid`) & Red hair tie (`red_tie`)**: A thin side braid hanging beside the cheek/neck, tied with a red band/ribbon.
+   - `braid_location_desc`: First, describe factually in 1-2 concise English sentences: (1) where the braid is located relative to the near visible ear vs far cheek/chin/viewer's left-right, and (2) whether a distinct red tie is actually wrapped around the braid (distinct from the pink inner elf ear).
+   - `braid_right`: braid hair strand on character's anatomical **RIGHT** cheek/ear (`"present"` / `"absent"` / `"occluded"`)
+   - `braid_right_red_tie`: distinct red tie/band wrapped around that right-cheek braid (`"present"` / `"absent"` / `"occluded"`)
+   - `braid_left`: braid on character's anatomical **LEFT** cheek (`"present"` / `"absent"` / `"occluded"`)
+3. **Belt pouch (`pouch`)**: Brown leather pouch attached to the brown waist belt (do NOT count shoulder straps or background objects).
+   - `pouch_left`: character's anatomical **LEFT** hip (`"present"` / `"absent"` / `"occluded"`)
+   - `pouch_right`: character's anatomical **RIGHT** hip (`"present"` / `"absent"` / `"occluded"`)
+   - `pouch_count`: total number of leather belt pouches visible (integer: 0, 1, 2, ...)
 
-必ず指定の JSON スキーマのみを出力してください。"""
+### State definitions
+- `"present"`: the item is clearly visible at that anatomical location.
+- `"absent"`: the body part (upper arm, cheek, hip, or braid tip) is at least partially visible in frame and the item is clearly NOT there.
+- `"occluded"`: that anatomical area is completely hidden behind the body/hair or cropped out of frame.
+
+Output ONLY the JSON object matching the required schema. Do not generate images."""
 
 GEMINI_RESPONSE_SCHEMA: dict = {
     "type": "OBJECT",
@@ -173,15 +177,16 @@ def _call_gemini_vision(
         parts.append(
             {
                 "text": (
-                    "【基準画像 (ゴールデン正解例)】"
-                    "左腕のみに腕飾り、キャラ右頬側に赤い留め具付き三つ編み、左腰のみにポーチがあります。"
+                    "Reference image (golden specification): armband on character's LEFT upper arm only, "
+                    "side braid with red hair tie on character's RIGHT cheek only, "
+                    "single leather belt pouch on character's LEFT hip only."
                 )
             }
         )
         parts.append({"inline_data": {"mime_type": "image/jpeg", "data": ref_b64}})
-        parts.append({"text": "【検査対象画像】この画像の 3 アイテム状態を JSON で判定してください。"})
+        parts.append({"text": "Target image: inspect the 3 accessories and return JSON only."})
     else:
-        parts.append({"text": "この検査対象画像の 3 アイテム状態を JSON で判定してください。"})
+        parts.append({"text": "Target image: inspect the 3 accessories and return JSON only."})
     parts.append({"inline_data": {"mime_type": "image/jpeg", "data": target_b64}})
 
     payload = {
@@ -229,7 +234,11 @@ def _call_openai_compatible_vision(
         user_content.append(
             {
                 "type": "text",
-                "text": "【基準画像】左腕のみに腕飾り、キャラ右頬側に赤い留め具付き三つ編み、左腰のみにポーチがあります。",
+                "text": (
+                    "Reference image (golden specification): armband on character's LEFT upper arm only, "
+                    "side braid with red hair tie on character's RIGHT cheek only, "
+                    "single leather belt pouch on character's LEFT hip only."
+                ),
             }
         )
         user_content.append(
@@ -239,13 +248,13 @@ def _call_openai_compatible_vision(
         {
             "type": "text",
             "text": (
-                "【検査対象画像】以下のキーのみを含む JSON オブジェクトのみで回答してください（マークダウンや前置き不要）:\n"
-                '{"braid_location_desc":"三つ編み位置と赤い髪留めの有無の事実記述",'
+                "Target image: reply with ONLY a valid JSON object containing these exact keys (no markdown fences or preamble):\n"
+                '{"braid_location_desc":"1-2 factual English sentences on braid location and whether a distinct red tie is wrapped around it",'
                 '"armband_left":"present|absent|occluded","armband_right":"present|absent|occluded",'
                 '"braid_right":"present|absent|occluded","braid_right_red_tie":"present|absent|occluded",'
                 '"braid_left":"present|absent|occluded",'
                 '"pouch_left":"present|absent|occluded","pouch_right":"present|absent|occluded",'
-                '"pouch_count":0,"notes":"簡潔な日本語コメント"}'
+                '"pouch_count":0,"notes":"concise English summary"}'
             ),
         }
     )
