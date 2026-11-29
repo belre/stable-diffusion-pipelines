@@ -11,8 +11,49 @@ from huggingface_hub import hf_hub_download
 DEFAULT_WD14_REPO = "SmilingWolf/wd-eva02-large-tagger-v3"
 
 
+def _register_windows_cuda_dlls() -> None:
+    """Windows 環境で PyTorch / nvidia パッケージ同梱の CUDA・cuDNN DLL を onnxruntime-gpu から参照できるようにする。"""
+    import os
+    import sys
+    from pathlib import Path
+
+    if sys.platform != "win32" or not hasattr(os, "add_dll_directory"):
+        return
+
+    candidate_dirs: list[Path] = []
+    try:
+        import torch
+
+        torch_lib = Path(torch.__file__).resolve().parent / "lib"
+        if torch_lib.is_dir():
+            candidate_dirs.append(torch_lib)
+        site_packages = Path(torch.__file__).resolve().parent.parent
+        nvidia_dir = site_packages / "nvidia"
+        if nvidia_dir.is_dir():
+            for bin_dir in nvidia_dir.glob("*/bin"):
+                if bin_dir.is_dir():
+                    candidate_dirs.append(bin_dir)
+    except Exception:
+        pass
+
+    current_path = os.environ.get("PATH", "")
+    added = []
+    for d in candidate_dirs:
+        d_str = str(d)
+        try:
+            os.add_dll_directory(d_str)
+        except Exception:
+            pass
+        if d_str not in current_path:
+            added.append(d_str)
+    if added:
+        os.environ["PATH"] = os.pathsep.join(added) + os.pathsep + current_path
+
+
 def get_onnx_device_config() -> tuple[str, list[str]]:
     """Return (rtmlib_device, ort_providers) based on available ONNX Runtime providers."""
+    _register_windows_cuda_dlls()
+
     # PyTorch 等と同梱の CUDA/cuDNN 共有ライブラリを onnxruntime-gpu へ明示的に読み込ませる
     if hasattr(ort, "preload_dlls"):
         try:
