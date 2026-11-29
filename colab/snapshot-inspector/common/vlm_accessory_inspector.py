@@ -33,7 +33,7 @@ from PIL import Image
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 DEFAULT_TOKENHUB_BASE_URL = "https://tokenhub-intl.tencentcloudmaas.com/v1"
 DEFAULT_TOKENHUB_MODEL = "hy4"
-VLM_PROMPT_VERSION = "v3"
+VLM_PROMPT_VERSION = "v4"
 
 # 事実抽出のみを VLM に依頼し、合否ルールは後段の Python で決定論的に行う
 MANIOL_ELVISH_VLM_SYSTEM_PROMPT = """あなたはアニメキャラクター「maniol-elvish」の服装・小物一貫性を厳密に検査する画像監査員です。
@@ -50,23 +50,28 @@ MANIOL_ELVISH_VLM_SYSTEM_PROMPT = """あなたはアニメキャラクター「m
   - 体は後ろ向きなので、キャラの**左腕・左腰** ＝ 画面の**左側**、キャラの**右腕・右腰** ＝ 画面の**右側**。
   - **注意**: 後ろ姿・振り返りで画面左側の緑の袖の下から**左腕の上腕の肌が少しでも見えている場合**、腕飾りが無ければ `"occluded"` ではなく必ず `"absent"` としてください（上腕が体幹やフレーム外に完全に隠れて一切見えない場合のみ `"occluded"`）。
 
-#### B. 頭・顔（サイド三つ編み）の左右 — 最重要（誤認厳禁！）
+#### B. 頭・顔（サイド三つ編み & 赤い髪留め）の左右 — 最重要（誤認厳禁！）
 - **顔（目・鼻・口）が見えている構図はすべて共通（正面・斜め・横顔 `side_right`・振り返り `looking_back_right` すべて！）**:
   - 振り返り（`looking_back_right`）では体は後ろ向きでも、**頭は回転してカメラ側（正面〜右横向き）を向いています**。
   - したがって、**顔が見えているときは常に**：
-    - `braid_right`（キャラ自身の**右頬側**）＝ **画面左側**、または横顔でカメラ手前に見えている**右耳のすぐ前〜手前の頬**から垂れている三つ編み。手前の耳・画面左側の頬に無ければ `"absent"`。
+    - `braid_right`（キャラ自身の**右頬側**）＝ **画面左側**、または横顔でカメラ手前に見えている**右耳のすぐ前〜手前の頬**にある三つ編み。手前の耳・画面左側の頬に無ければ `"absent"`。
     - `braid_left`（キャラ自身の**左頬側・反対側**）＝ **画面右側**、または**顔の奥側（顎の下・喉の前・右肩寄り）**から垂れている三つ編み。横顔や右振り返りで画面右側（顎の下・右肩の上）に三つ編みが見える場合は、必ず `braid_left = "present"`（手前の耳側に無ければ `braid_right = "absent"`）としてください。
 - **完全な後ろ頭（目も顔も一切見えない純粋な `back`）のみ**:
   - キャラの右頬（`braid_right`）＝ 画面の右側、キャラの左頬（`braid_left`）＝ 画面の左側。
+- **赤い髪留めの厳密チェック（超重要！）**:
+  - 耳の上〜横に「編み込み・三つ編み本体だけ」描かれていて**赤い髪留め（赤い帯・赤い紐・赤いリボン）が欠落している失敗画像が多発**します。
+  - **必ず三つ編み本体 (`braid_right`) と赤い髪留め (`braid_right_red_tie`) を別々に判定してください。**
+  - **エルフ耳の内側の赤み・ピンク色や影を「赤い髪留め」と絶対に混同しないでください。** 三つ編みの毛束に巻かれた赤い帯・紐・リボンがはっきり視認できる場合のみ `braid_right_red_tie = "present"`、編み込みだけで赤い留め具が見えない場合は必ず `"absent"` としてください。
 
 ### 検査対象アイテム（3 点）
 1. **腕飾り (armband)**: 緑の半袖のすぐ下の上腕に巻かれた「濃い茶色＋白いギザギザ模様のバンド」
    - `armband_left`: キャラ自身の**左腕**の状態 (`"present"` / `"absent"` / `"occluded"`)
    - `armband_right`: キャラ自身の**右腕**の状態 (`"present"` / `"absent"` / `"occluded"`)
-2. **サイド三つ編み (braid)**: 頬〜首横に垂れている「赤い留め具（帯）付きの細い三つ編み」
-   - `braid_location_desc`: まず最初に、顔が見えているか・赤い留め具付き三つ編みが「画面左側（手前の耳のすぐ前）か」「画面右側（顔の奥側・顎の下/右肩側）か」を 1 文で事実記述してください。
-   - `braid_right`: キャラ自身の**右頬側**の状態 (`"present"` / `"absent"` / `"occluded"`)
-   - `braid_left`: キャラ自身の**左頬側**の状態 (`"present"` / `"absent"` / `"occluded"`)
+2. **サイド三つ編み (braid) & 赤い髪留め (red_tie)**: 頬〜首横に垂れている「赤い留め具（帯）付きの細い三つ編み」
+   - `braid_location_desc`: まず最初に、①三つ編みが画面左側（手前の耳のすぐ前）か画面右側（顔の奥側・顎の下/右肩側）か、②その三つ編みの毛束に「赤い留め具（赤い帯・紐）」が実際に付いているか（耳の赤みと区別して）を 1〜2 文で事実記述してください。
+   - `braid_right`: キャラ自身の**右頬側**の三つ編み本体の状態 (`"present"` / `"absent"` / `"occluded"`)
+   - `braid_right_red_tie`: キャラ自身の**右頬側三つ編みに付いている赤い髪留め（赤い帯・紐）**の状態 (`"present"` / `"absent"` / `"occluded"`)
+   - `braid_left`: キャラ自身の**左頬側**の三つ編みの状態 (`"present"` / `"absent"` / `"occluded"`)
 3. **腰ポーチ (pouch)**: 茶色のベルトに付いている「茶色の革ポーチ」
    - `pouch_left`: キャラ自身の**左腰**の状態 (`"present"` / `"absent"` / `"occluded"`)
    - `pouch_right`: キャラ自身の**右腰**の状態 (`"present"` / `"absent"` / `"occluded"`)
@@ -74,7 +79,7 @@ MANIOL_ELVISH_VLM_SYSTEM_PROMPT = """あなたはアニメキャラクター「m
 
 ### 状態の定義
 - `"present"`: 該当部位にそのアイテムがはっきり確認できる
-- `"absent"`: 該当部位（上腕・頬・腰）が画面内に少しでも見えており、そのアイテムが付いていないことが確認できる
+- `"absent"`: 該当部位（上腕・頬・腰・三つ編み先端）が画面内に少しでも見えており、そのアイテムが付いていないことが確認できる
 - `"occluded"`: 該当部位が体の裏・髪・フレーム外に完全に隠れていて確認できない
 
 必ず指定の JSON スキーマのみを出力してください。"""
@@ -86,6 +91,7 @@ GEMINI_RESPONSE_SCHEMA: dict = {
         "armband_left": {"type": "STRING", "enum": ["present", "absent", "occluded"]},
         "armband_right": {"type": "STRING", "enum": ["present", "absent", "occluded"]},
         "braid_right": {"type": "STRING", "enum": ["present", "absent", "occluded"]},
+        "braid_right_red_tie": {"type": "STRING", "enum": ["present", "absent", "occluded"]},
         "braid_left": {"type": "STRING", "enum": ["present", "absent", "occluded"]},
         "pouch_left": {"type": "STRING", "enum": ["present", "absent", "occluded"]},
         "pouch_right": {"type": "STRING", "enum": ["present", "absent", "occluded"]},
@@ -97,6 +103,7 @@ GEMINI_RESPONSE_SCHEMA: dict = {
         "armband_left",
         "armband_right",
         "braid_right",
+        "braid_right_red_tie",
         "braid_left",
         "pouch_left",
         "pouch_right",
@@ -215,9 +222,10 @@ def _call_openai_compatible_vision(
             "type": "text",
             "text": (
                 "【検査対象画像】以下のキーのみを含む JSON オブジェクトのみで回答してください（マークダウンや前置き不要）:\n"
-                '{"braid_location_desc":"三つ編み位置の事実記述",'
+                '{"braid_location_desc":"三つ編み位置と赤い髪留めの有無の事実記述",'
                 '"armband_left":"present|absent|occluded","armband_right":"present|absent|occluded",'
-                '"braid_right":"present|absent|occluded","braid_left":"present|absent|occluded",'
+                '"braid_right":"present|absent|occluded","braid_right_red_tie":"present|absent|occluded",'
+                '"braid_left":"present|absent|occluded",'
                 '"pouch_left":"present|absent|occluded","pouch_right":"present|absent|occluded",'
                 '"pouch_count":0,"notes":"簡潔な日本語コメント"}'
             ),
@@ -261,14 +269,16 @@ def evaluate_vlm_golden_rules(
     require_pouch: bool = False,
     allow_occluded_left_arm: bool = True,
     allow_occluded_right_braid: bool = False,
+    require_red_tie: bool = True,
 ) -> dict:
     """
     VLM が抽出した事実 JSON (`present` / `absent` / `occluded`) に対し、
-    ゴールデン仕様（左腕のみ腕飾り・右頬のみ三つ編み・左腰のみポーチ）で合否判定する純粋関数。
+    ゴールデン仕様（左腕のみ腕飾り・右頬のみ赤留め具付き三つ編み・左腰のみポーチ）で合否判定する純粋関数。
     """
     arm_l = str(vlm_result.get("armband_left", "occluded")).lower()
     arm_r = str(vlm_result.get("armband_right", "occluded")).lower()
     br_r = str(vlm_result.get("braid_right", "occluded")).lower()
+    br_tie = str(vlm_result.get("braid_right_red_tie", "")).lower()
     br_l = str(vlm_result.get("braid_left", "occluded")).lower()
     po_l = str(vlm_result.get("pouch_left", "occluded")).lower()
     po_r = str(vlm_result.get("pouch_right", "occluded")).lower()
@@ -288,7 +298,7 @@ def evaluate_vlm_golden_rules(
         armband_ok = False
         ng_reasons.append("occluded_left_armband")
 
-    # 2. 三つ編み: キャラ右頬側のみ / 左頬側は厳禁
+    # 2. 三つ編み: キャラ右頬側のみ（＋赤い髪留め必須） / 左頬側は厳禁
     braid_ok = True
     if br_l == "present":
         braid_ok = False
@@ -299,6 +309,13 @@ def evaluate_vlm_golden_rules(
     elif br_r == "occluded" and not allow_occluded_right_braid:
         braid_ok = False
         ng_reasons.append("occluded_right_braid")
+    if require_red_tie and br_tie:
+        if br_tie == "absent":
+            braid_ok = False
+            ng_reasons.append("missing_red_tie")
+        elif br_tie == "occluded" and not allow_occluded_right_braid:
+            braid_ok = False
+            ng_reasons.append("occluded_red_tie")
 
     # 3. 片側ポーチ: 左腰のみ / 右腰・2 個以上は厳禁
     pouch_ok = True
@@ -507,6 +524,7 @@ def run_vlm_accessory_audit(
                     "armband_left": "error",
                     "armband_right": "error",
                     "braid_right": "error",
+                    "braid_right_red_tie": "error",
                     "braid_left": "error",
                     "pouch_left": "error",
                     "pouch_right": "error",
@@ -530,6 +548,7 @@ def run_vlm_accessory_audit(
                 "armband_left": res.get("armband_left", ""),
                 "armband_right": res.get("armband_right", ""),
                 "braid_right": res.get("braid_right", ""),
+                "braid_right_red_tie": res.get("braid_right_red_tie", ""),
                 "braid_left": res.get("braid_left", ""),
                 "pouch_left": res.get("pouch_left", ""),
                 "pouch_right": res.get("pouch_right", ""),
@@ -585,6 +604,8 @@ def export_vlm_accessory_review_html(
         braid_desc = str(getattr(r, "braid_location_desc", "") or "").strip()
         notes_text = str(r.notes or "").strip()
         combined_notes = f"[三つ編み位置] {braid_desc} / {notes_text}" if braid_desc else notes_text
+        red_tie = str(getattr(r, "braid_right_red_tie", "") or "")
+        tie_str = f", tie={red_tie}" if red_tie else ""
         cards.append(
             {
                 "id": idx,
@@ -596,7 +617,7 @@ def export_vlm_accessory_review_html(
                 "reasons": str(r.ng_reasons or ""),
                 "states": (
                     f"Arm(L={r.armband_left}, R={r.armband_right}) | "
-                    f"Braid(R={r.braid_right}, L={r.braid_left}) | "
+                    f"Braid(R={r.braid_right}{tie_str}, L={r.braid_left}) | "
                     f"Pouch(L={r.pouch_left}, R={r.pouch_right}, n={r.pouch_count})"
                 ),
                 "notes": combined_notes,
