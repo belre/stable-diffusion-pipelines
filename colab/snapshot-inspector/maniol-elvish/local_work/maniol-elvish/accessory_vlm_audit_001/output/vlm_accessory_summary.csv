@@ -1,0 +1,4 @@
+﻿orientation,total,pass_all,pass_core,armband_ok,braid_ok,pouch_ok,pass_all_pct,pass_core_pct,armband_ok_pct,braid_ok_pct,pouch_ok_pct
+looking_back_right,25,0,0,1,3,9,0.0,0.0,4.0,12.0,36.0
+side_right,25,5,5,17,9,15,20.0,20.0,68.0,36.0,60.0
+three_quarter_right,25,15,15,19,20,9,60.0,60.0,76.0,80.0,36.0
