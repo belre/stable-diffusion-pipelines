@@ -1,0 +1,856 @@
+{
+  "class_names": [
+    "armband_left",
+    "armband_right"
+  ],
+  "items": [
+    {
+      "file_name": "20261125_001628__cycle169_maniol-elvish-v4_01358_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\looking_back_right\\upper_body\\from_above\\20261125_001628__cycle169_maniol-elvish-v4_01358_.png",
+      "orientation": "looking_back_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_001628__cycle188_maniol-elvish-v4_01511_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\looking_back_right\\cowboy_shot\\from_below__sitting\\20261125_001628__cycle188_maniol-elvish-v4_01511_.png",
+      "orientation": "looking_back_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_001628__cycle188_maniol-elvish-v4_01515_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\looking_back_right\\upper_body\\eye_level__sitting\\20261125_001628__cycle188_maniol-elvish-v4_01515_.png",
+      "orientation": "looking_back_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_001628__cycle192_maniol-elvish-v4_01548_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\looking_back_right\\upper_body\\from_above\\20261125_001628__cycle192_maniol-elvish-v4_01548_.png",
+      "orientation": "looking_back_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_001628__cycle196_maniol-elvish-v4_01580_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\looking_back_right\\cowboy_shot\\from_below__twisted\\20261125_001628__cycle196_maniol-elvish-v4_01580_.png",
+      "orientation": "looking_back_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_001628__cycle198_maniol-elvish-v4_01594_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\looking_back_right\\full_body\\from_above\\20261125_001628__cycle198_maniol-elvish-v4_01594_.png",
+      "orientation": "looking_back_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 0,
+          "xc": 0.3509175615021874,
+          "yc": 0.5360800699640463,
+          "w": 0.1799897733083348,
+          "h": 0.08955397920513075
+        }
+      ]
+    },
+    {
+      "file_name": "20261125_224144__cycle029_maniol-elvish-v4_00116_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\looking_back_right\\upper_body\\from_above__dutch\\20261125_224144__cycle029_maniol-elvish-v4_00116_.png",
+      "orientation": "looking_back_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_224144__cycle072_maniol-elvish-v4_00286_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\looking_back_right\\upper_body\\from_above\\20261125_224144__cycle072_maniol-elvish-v4_00286_.png",
+      "orientation": "looking_back_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_224144__cycle210_maniol-elvish-v4_00837_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\looking_back_right\\upper_body\\from_above\\20261125_224144__cycle210_maniol-elvish-v4_00837_.png",
+      "orientation": "looking_back_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_224144__cycle222_maniol-elvish-v4_00886_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\looking_back_right\\full_body\\from_above__sitting\\20261125_224144__cycle222_maniol-elvish-v4_00886_.png",
+      "orientation": "looking_back_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "maniol-elvish-v4-mylora_01348_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\maniol-elvish_inspection001-r002_for_learn\\looking_back_right\\full_body\\from_above\\maniol-elvish-v4-mylora_01348_.png",
+      "orientation": "looking_back_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 0,
+          "xc": 0.257286517811488,
+          "yc": 0.6380721018365563,
+          "w": 0.17453553775353675,
+          "h": 0.1069672529394617
+        }
+      ]
+    },
+    {
+      "file_name": "maniol-elvish-v4-mylora_03015_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\maniol-elvish_inspection001-r002_for_learn\\looking_back_right\\upper_body\\eye_level\\maniol-elvish-v4-mylora_03015_.png",
+      "orientation": "looking_back_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 0,
+          "xc": 0.2845576955854781,
+          "yc": 0.7512583811097076,
+          "w": 0.17817169479006878,
+          "h": 0.09204158973860656
+        }
+      ]
+    },
+    {
+      "file_name": "maniol-elvish-v4-mylora_03034_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\maniol-elvish_inspection001-r002_for_learn\\looking_back_right\\upper_body\\from_above\\maniol-elvish-v4-mylora_03034_.png",
+      "orientation": "looking_back_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 0,
+          "xc": 0.7381682858928471,
+          "yc": 0.36505684578758135,
+          "w": 0.1945344014544628,
+          "h": 0.16791371100962002
+        }
+      ]
+    },
+    {
+      "file_name": "20261125_001628__cycle063_maniol-elvish-v4_00513_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\side_right\\cowboy_shot\\eye_level__sitting\\20261125_001628__cycle063_maniol-elvish-v4_00513_.png",
+      "orientation": "side_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 0,
+          "xc": 0.5927220044315664,
+          "yc": 0.4546108249927121,
+          "w": 0.11453894665075849,
+          "h": 0.06840928967058595
+        }
+      ]
+    },
+    {
+      "file_name": "20261125_001628__cycle093_maniol-elvish-v4_00750_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\side_right\\full_body\\eye_level__twisted\\20261125_001628__cycle093_maniol-elvish-v4_00750_.png",
+      "orientation": "side_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_001628__cycle111_maniol-elvish-v4_00897_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\side_right\\upper_body\\eye_level__sitting\\20261125_001628__cycle111_maniol-elvish-v4_00897_.png",
+      "orientation": "side_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_001628__cycle176_maniol-elvish-v4_01418_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\side_right\\upper_body\\from_above\\20261125_001628__cycle176_maniol-elvish-v4_01418_.png",
+      "orientation": "side_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_001628__cycle192_maniol-elvish-v4_01546_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\side_right\\upper_body\\eye_level\\20261125_001628__cycle192_maniol-elvish-v4_01546_.png",
+      "orientation": "side_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_001628__cycle199_maniol-elvish-v4_01604_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\side_right\\upper_body\\from_above\\20261125_001628__cycle199_maniol-elvish-v4_01604_.png",
+      "orientation": "side_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_224144__cycle014_maniol-elvish-v4_00053_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\side_right\\upper_body\\from_above\\20261125_224144__cycle014_maniol-elvish-v4_00053_.png",
+      "orientation": "side_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_224144__cycle029_maniol-elvish-v4_00113_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\side_right\\upper_body\\from_above\\20261125_224144__cycle029_maniol-elvish-v4_00113_.png",
+      "orientation": "side_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_224144__cycle030_maniol-elvish-v4_00117_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\side_right\\upper_body\\from_above\\20261125_224144__cycle030_maniol-elvish-v4_00117_.png",
+      "orientation": "side_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_224144__cycle030_maniol-elvish-v4_00118_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\side_right\\upper_body\\from_above\\20261125_224144__cycle030_maniol-elvish-v4_00118_.png",
+      "orientation": "side_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_224144__cycle078_maniol-elvish-v4_00310_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\side_right\\upper_body\\from_above\\20261125_224144__cycle078_maniol-elvish-v4_00310_.png",
+      "orientation": "side_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_224144__cycle078_maniol-elvish-v4_00311_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\side_right\\upper_body\\eye_level\\20261125_224144__cycle078_maniol-elvish-v4_00311_.png",
+      "orientation": "side_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_224144__cycle168_maniol-elvish-v4_00670_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\side_right\\full_body\\from_below__dutch\\20261125_224144__cycle168_maniol-elvish-v4_00670_.png",
+      "orientation": "side_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 0,
+          "xc": 0.5758893280632411,
+          "yc": 0.3516629968710163,
+          "w": 0.10479954827780918,
+          "h": 0.08405763510642407
+        }
+      ]
+    },
+    {
+      "file_name": "20261125_224144__cycle211_maniol-elvish-v4_00843_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\side_right\\upper_body\\eye_level\\20261125_224144__cycle211_maniol-elvish-v4_00843_.png",
+      "orientation": "side_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_224144__cycle238_maniol-elvish-v4_00950_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\side_right\\upper_body\\from_above\\20261125_224144__cycle238_maniol-elvish-v4_00950_.png",
+      "orientation": "side_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_224144__cycle271_maniol-elvish-v4_01084_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\side_right\\cowboy_shot\\eye_level\\20261125_224144__cycle271_maniol-elvish-v4_01084_.png",
+      "orientation": "side_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_224144__cycle278_maniol-elvish-v4_01110_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\side_right\\full_body\\eye_level\\20261125_224144__cycle278_maniol-elvish-v4_01110_.png",
+      "orientation": "side_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_224144__cycle310_maniol-elvish-v4_01239_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\side_right\\upper_body\\from_below__dutch\\20261125_224144__cycle310_maniol-elvish-v4_01239_.png",
+      "orientation": "side_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_224144__cycle329_maniol-elvish-v4_01315_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\side_right\\full_body\\from_below__sitting\\20261125_224144__cycle329_maniol-elvish-v4_01315_.png",
+      "orientation": "side_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_224144__cycle398_maniol-elvish-v4_01591_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\side_right\\cowboy_shot\\eye_level__sitting\\20261125_224144__cycle398_maniol-elvish-v4_01591_.png",
+      "orientation": "side_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 0,
+          "xc": 0.6508752117447769,
+          "yc": 0.6619345617491404,
+          "w": 0.20779220779220772,
+          "h": 0.11866960250318688
+        }
+      ]
+    },
+    {
+      "file_name": "20261125_001628__cycle001_maniol-elvish-v4_00019_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\cowboy_shot\\from_above\\20261125_001628__cycle001_maniol-elvish-v4_00019_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 0,
+          "xc": 0.9381705251270468,
+          "yc": 0.5043264959245952,
+          "w": 0.12106154714850374,
+          "h": 0.17676826206203883
+        }
+      ]
+    },
+    {
+      "file_name": "20261125_001628__cycle015_maniol-elvish-v4_00126_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\cowboy_shot\\from_below__sitting\\20261125_001628__cycle015_maniol-elvish-v4_00126_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_001628__cycle046_maniol-elvish-v4_00380_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\upper_body\\eye_level\\20261125_001628__cycle046_maniol-elvish-v4_00380_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_001628__cycle072_maniol-elvish-v4_00585_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\upper_body\\from_above\\20261125_001628__cycle072_maniol-elvish-v4_00585_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 0,
+          "xc": 0.8577639751552795,
+          "yc": 0.7812222350986981,
+          "w": 0.23850931677018636,
+          "h": 0.13968401127979296
+        }
+      ]
+    },
+    {
+      "file_name": "20261125_001628__cycle077_maniol-elvish-v4_00622_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\cowboy_shot\\from_below\\20261125_001628__cycle077_maniol-elvish-v4_00622_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 0,
+          "xc": 0.7674195369847544,
+          "yc": 0.29912697492950124,
+          "w": 0.1481648785996611,
+          "h": 0.15204542820720823
+        }
+      ]
+    },
+    {
+      "file_name": "20261125_001628__cycle088_maniol-elvish-v4_00714_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\cowboy_shot\\from_below__dutch\\20261125_001628__cycle088_maniol-elvish-v4_00714_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 0,
+          "xc": 0.640033879164314,
+          "yc": 0.4344844902846988,
+          "w": 0.13551665725578774,
+          "h": 0.10878046896125468
+        }
+      ]
+    },
+    {
+      "file_name": "20261125_001628__cycle103_maniol-elvish-v4_00835_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\upper_body\\from_below\\20261125_001628__cycle103_maniol-elvish-v4_00835_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 0,
+          "xc": 0.9255223037831732,
+          "yc": 0.8331401861938424,
+          "w": 0.13551665725578765,
+          "h": 0.12237802758141143
+        }
+      ]
+    },
+    {
+      "file_name": "20261125_001628__cycle108_maniol-elvish-v4_00870_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\upper_body\\eye_level\\20261125_001628__cycle108_maniol-elvish-v4_00870_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 0,
+          "xc": 0.7565782044042914,
+          "yc": 0.7861668018696643,
+          "w": 0.10479954827780918,
+          "h": 0.07787692664271641
+        }
+      ]
+    },
+    {
+      "file_name": "20261125_001628__cycle143_maniol-elvish-v4_01151_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\cowboy_shot\\eye_level\\20261125_001628__cycle143_maniol-elvish-v4_01151_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 0,
+          "xc": 0.7123094297007341,
+          "yc": 0.5766407849499748,
+          "w": 0.11744776962168263,
+          "h": 0.08900220187739022
+        }
+      ]
+    },
+    {
+      "file_name": "20261125_224144__cycle062_maniol-elvish-v4_00248_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\cowboy_shot\\from_below__dutch\\20261125_224144__cycle062_maniol-elvish-v4_00248_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_224144__cycle132_maniol-elvish-v4_00527_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\cowboy_shot\\from_below__dutch\\20261125_224144__cycle132_maniol-elvish-v4_00527_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 0,
+          "xc": 0.7511575381140599,
+          "yc": 0.5123614169274153,
+          "w": 0.1662337662337663,
+          "h": 0.11619731911770384
+        }
+      ]
+    },
+    {
+      "file_name": "20261125_224144__cycle158_maniol-elvish-v4_00631_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\cowboy_shot\\eye_level\\20261125_224144__cycle158_maniol-elvish-v4_00631_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 0,
+          "xc": 0.7059853190287972,
+          "yc": 0.5432649592459536,
+          "w": 0.13009599096555616,
+          "h": 0.09889133541932237
+        }
+      ]
+    },
+    {
+      "file_name": "20261125_224144__cycle232_maniol-elvish-v4_00927_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\cowboy_shot\\from_below\\20261125_224144__cycle232_maniol-elvish-v4_00927_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 0,
+          "xc": 0.7168266516092603,
+          "yc": 0.46909645768146174,
+          "w": 0.17346132128740824,
+          "h": 0.08900220187739016
+        }
+      ]
+    },
+    {
+      "file_name": "20261125_224144__cycle232_maniol-elvish-v4_00928_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\cowboy_shot\\from_below__dutch\\20261125_224144__cycle232_maniol-elvish-v4_00928_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 0,
+          "xc": 0.6969508752117448,
+          "yc": 0.4703325993742033,
+          "w": 0.20237154150197634,
+          "h": 0.1335033028160853
+        }
+      ]
+    },
+    {
+      "file_name": "20261125_224144__cycle265_maniol-elvish-v4_01060_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\upper_body\\from_below\\20261125_224144__cycle265_maniol-elvish-v4_01060_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 0,
+          "xc": 0.7511575381140598,
+          "yc": 0.7101440877660602,
+          "w": 0.17346132128740824,
+          "h": 0.10878046896125468
+        }
+      ]
+    },
+    {
+      "file_name": "20261125_224144__cycle276_maniol-elvish-v4_01103_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\upper_body\\from_below\\20261125_224144__cycle276_maniol-elvish-v4_01103_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_224144__cycle283_maniol-elvish-v4_01132_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\cowboy_shot\\eye_level\\20261125_224144__cycle283_maniol-elvish-v4_01132_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 0,
+          "xc": 0.7240542066629023,
+          "yc": 0.6625526325955112,
+          "w": 0.17707509881422917,
+          "h": 0.08776606018464873
+        }
+      ]
+    },
+    {
+      "file_name": "20261125_224144__cycle328_maniol-elvish-v4_01310_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\upper_body\\from_above\\20261125_224144__cycle328_maniol-elvish-v4_01310_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_224144__cycle336_maniol-elvish-v4_01344_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\upper_body\\from_above__sitting\\20261125_224144__cycle336_maniol-elvish-v4_01344_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 0,
+          "xc": 0.723150762281197,
+          "yc": 0.6514273573608376,
+          "w": 0.21501976284584978,
+          "h": 0.13226716112334375
+        }
+      ]
+    },
+    {
+      "file_name": "20261125_224144__cycle337_maniol-elvish-v4_01346_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\full_body\\eye_level\\20261125_224144__cycle337_maniol-elvish-v4_01346_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ok",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_224144__cycle344_maniol-elvish-v4_01376_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\looking_back_right\\upper_body\\from_above\\20261125_224144__cycle344_maniol-elvish-v4_01376_.png",
+      "orientation": "looking_back_right",
+      "arm_status": "ng",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "maniol-elvish-v4-mylora_01362_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\maniol-elvish_inspection001-r002_for_learn\\looking_back_right\\full_body\\from_above\\maniol-elvish-v4-mylora_01362_.png",
+      "orientation": "looking_back_right",
+      "arm_status": "ng",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "maniol-elvish-v4-mylora_01615_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\maniol-elvish_inspection001-r002_for_learn\\looking_back_right\\full_body\\from_below\\maniol-elvish-v4-mylora_01615_.png",
+      "orientation": "looking_back_right",
+      "arm_status": "ng",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "maniol-elvish-v4-mylora_01663_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\maniol-elvish_inspection001-r002_for_learn\\looking_back_right\\full_body\\from_above\\maniol-elvish-v4-mylora_01663_.png",
+      "orientation": "looking_back_right",
+      "arm_status": "ng",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "maniol-elvish-v4-mylora_02804_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\maniol-elvish_inspection001-r002_for_learn\\looking_back_right\\full_body\\from_below\\maniol-elvish-v4-mylora_02804_.png",
+      "orientation": "looking_back_right",
+      "arm_status": "ng",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_001628__cycle153_maniol-elvish-v4_01233_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\side_right\\full_body\\from_above\\20261125_001628__cycle153_maniol-elvish-v4_01233_.png",
+      "orientation": "side_right",
+      "arm_status": "ng",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_224144__cycle333_maniol-elvish-v4_01331_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\side_right\\upper_body\\eye_level\\20261125_224144__cycle333_maniol-elvish-v4_01331_.png",
+      "orientation": "side_right",
+      "arm_status": "ng",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 1,
+          "xc": 0.41818646667802967,
+          "yc": 0.9558643474880965,
+          "w": 0.3254360547696154,
+          "h": 0.0833349528714411
+        }
+      ]
+    },
+    {
+      "file_name": "cycle127_maniol-elvish-v4_00127_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\maniol-elvish_inspection001-r002_for_learn\\side_right\\upper_body\\eye_level\\cycle127_maniol-elvish-v4_00127_.png",
+      "orientation": "side_right",
+      "arm_status": "ng",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 1,
+          "xc": 0.4381853303789558,
+          "yc": 0.775512583811097,
+          "w": 0.23453212885631503,
+          "h": 0.11069866873967543
+        }
+      ]
+    },
+    {
+      "file_name": "cycle624_maniol-elvish-v4_00624_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\maniol-elvish_inspection001-r002_for_learn\\side_right\\upper_body\\from_above\\cycle624_maniol-elvish-v4_00624_.png",
+      "orientation": "side_right",
+      "arm_status": "ng",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "maniol-elvish-v4-mylora_00077_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\maniol-elvish_inspection001-r002_for_learn\\side_right\\cowboy_shot\\eye_level\\maniol-elvish-v4-mylora_00077_.png",
+      "orientation": "side_right",
+      "arm_status": "ng",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 1,
+          "xc": 0.43727629111982275,
+          "yc": 0.523020114663298,
+          "w": 0.16726322368047267,
+          "h": 0.09079778447186862
+        }
+      ]
+    },
+    {
+      "file_name": "20261125_001628__cycle001_maniol-elvish-v4_00015_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\upper_body\\from_above\\20261125_001628__cycle001_maniol-elvish-v4_00015_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ng",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 1,
+          "xc": 0.4345491733424237,
+          "yc": 0.843921873481683,
+          "w": 0.245440599965911,
+          "h": 0.15050043727528906
+        }
+      ]
+    },
+    {
+      "file_name": "20261125_001628__cycle043_maniol-elvish-v4_00353_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\cowboy_shot\\eye_level\\20261125_001628__cycle043_maniol-elvish-v4_00353_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ng",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_001628__cycle076_maniol-elvish-v4_00620_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\upper_body\\from_above\\20261125_001628__cycle076_maniol-elvish-v4_00620_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ng",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "20261125_001628__cycle179_maniol-elvish-v4_01443_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\upper_body\\eye_level\\20261125_001628__cycle179_maniol-elvish-v4_01443_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ng",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 1,
+          "xc": 0.2963752059542072,
+          "yc": 0.7313574968419007,
+          "w": 0.24907675700244308,
+          "h": 0.10199203187250987
+        }
+      ]
+    },
+    {
+      "file_name": "20261125_224144__cycle203_maniol-elvish-v4_00811_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\classified\\three_quarter_right\\cowboy_shot\\eye_level\\20261125_224144__cycle203_maniol-elvish-v4_00811_.png",
+      "orientation": "three_quarter_right",
+      "arm_status": "ng",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 1,
+          "xc": 0.5418158059201182,
+          "yc": 0.5951608201340977,
+          "w": 0.17271745923527076,
+          "h": 0.13308716354095804
+        }
+      ]
+    },
+    {
+      "file_name": "maniol-elvish-v4-mylora_01350_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\maniol-elvish_inspection001-r002_for_learn\\looking_back_right\\full_body\\from_above\\maniol-elvish-v4-mylora_01350_.png",
+      "orientation": "looking_back_right",
+      "arm_status": "hidden",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "maniol-elvish-v4-mylora_02075_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\maniol-elvish_inspection001-r002_for_learn\\looking_back_right\\full_body\\from_below\\maniol-elvish-v4-mylora_02075_.png",
+      "orientation": "looking_back_right",
+      "arm_status": "hidden",
+      "verified": true,
+      "boxes": [
+        {
+          "cls": 1,
+          "xc": 0.4672745866712119,
+          "yc": 0.3134389272179574,
+          "w": 0.14362820294301462,
+          "h": 0.0995044213390341
+        }
+      ]
+    },
+    {
+      "file_name": "maniol-elvish-v4-mylora_02159_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\maniol-elvish_inspection001-r002_for_learn\\looking_back_right\\full_body\\from_above\\maniol-elvish-v4-mylora_02159_.png",
+      "orientation": "looking_back_right",
+      "arm_status": "hidden",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "maniol-elvish-v4-mylora_02336_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\maniol-elvish_inspection001-r002_for_learn\\looking_back_right\\full_body\\from_above\\maniol-elvish-v4-mylora_02336_.png",
+      "orientation": "looking_back_right",
+      "arm_status": "hidden",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "maniol-elvish-v4-mylora_02761_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\maniol-elvish_inspection001-r002_for_learn\\looking_back_right\\full_body\\from_below\\maniol-elvish-v4-mylora_02761_.png",
+      "orientation": "looking_back_right",
+      "arm_status": "hidden",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "cycle158_maniol-elvish-v4_00158_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\maniol-elvish_inspection001-r002_for_learn\\side_right\\upper_body\\from_above\\cycle158_maniol-elvish-v4_00158_.png",
+      "orientation": "side_right",
+      "arm_status": "hidden",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "cycle379_maniol-elvish-v4_00379_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\maniol-elvish_inspection001-r002_for_learn\\side_right\\upper_body\\from_above\\cycle379_maniol-elvish-v4_00379_.png",
+      "orientation": "side_right",
+      "arm_status": "hidden",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "maniol-elvish-v4-mylora_00129_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\maniol-elvish_inspection001-r002_for_learn\\side_right\\upper_body\\eye_level\\maniol-elvish-v4-mylora_00129_.png",
+      "orientation": "side_right",
+      "arm_status": "hidden",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "maniol-elvish-v4-mylora_00582_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\maniol-elvish_inspection001-r002_for_learn\\side_right\\cowboy_shot\\eye_level__twisted\\maniol-elvish-v4-mylora_00582_.png",
+      "orientation": "side_right",
+      "arm_status": "hidden",
+      "verified": true,
+      "boxes": []
+    },
+    {
+      "file_name": "maniol-elvish-v4-mylora_01909_.png",
+      "file_path": "C:\\Users\\neopo\\ComfyUI_windows_portable_nvidia\\ComfyUI_windows_portable\\ComfyUI\\output\\maniol-elvish\\maniol-elvish_inspection001_for_learn\\maniol-elvish_inspection001-r002_for_learn\\side_right\\full_body\\eye_level\\maniol-elvish-v4-mylora_01909_.png",
+      "orientation": "side_right",
+      "arm_status": "hidden",
+      "verified": true,
+      "boxes": []
+    }
+  ]
+}
