@@ -468,11 +468,12 @@ def build_yolo_armband_dataset(
     bbox_json_path: str,
     dataset_root: str,
     val_ratio: float = 0.2,
+    num_classes: int = 1,
     random_state: int = 42,
 ) -> tuple[str, dict]:
     """
-    `armband_bboxes.json` から Ultralytics YOLO 形式の 2 クラス学習データセット
-    (`0: armband_left`, `1: armband_right`) を生成する。
+    `armband_bboxes.json` から Ultralytics YOLO 形式の学習データセットを生成する。
+    デフォルト `num_classes=1` (`0: armband`) は既存の 2 クラス JSON の箱も自動で `0` に統合する。
     """
     payload = json.loads(Path(bbox_json_path).read_text(encoding="utf-8"))
     items = [it for it in payload.get("items", []) if Path(str(it.get("file_path", ""))).is_file()]
@@ -496,8 +497,8 @@ def build_yolo_armband_dataset(
     val_set = pos_items[:n_val_pos] + neg_items[:n_val_neg]
     train_set = pos_items[n_val_pos:] + neg_items[n_val_neg:]
 
-    def _write_split(split_items: list[dict], split_name: str) -> tuple[int, int]:
-        l_cnt, r_cnt = 0, 0
+    def _write_split(split_items: list[dict], split_name: str) -> int:
+        box_cnt = 0
         for idx, it in enumerate(split_items):
             src = Path(it["file_path"])
             stem = f"{idx:04d}_{src.stem}"
@@ -506,61 +507,60 @@ def build_yolo_armband_dataset(
             shutil.copy2(src, dst_img)
             lines = []
             for b in it.get("boxes", []):
-                cls_id = 1 if int(b.get("cls", 0)) == 1 else 0
+                cls_id = (1 if int(b.get("cls", 0)) == 1 else 0) if num_classes >= 2 else 0
                 xc = min(1.0, max(0.0, float(b["xc"])))
                 yc = min(1.0, max(0.0, float(b["yc"])))
                 w = min(1.0, max(0.001, float(b["w"])))
                 h = min(1.0, max(0.001, float(b["h"])))
                 lines.append(f"{cls_id} {xc:.6f} {yc:.6f} {w:.6f} {h:.6f}")
-                if cls_id == 0:
-                    l_cnt += 1
-                else:
-                    r_cnt += 1
+                box_cnt += 1
             dst_lbl.write_text("\n".join(lines), encoding="utf-8")
-        return l_cnt, r_cnt
+        return box_cnt
 
-    tr_l, tr_r = _write_split(train_set, "train")
-    va_l, va_r = _write_split(val_set, "val")
+    tr_boxes = _write_split(train_set, "train")
+    va_boxes = _write_split(val_set, "val")
 
     yaml_path = root / "data.yaml"
+    if num_classes >= 2:
+        names_block = "  0: armband_left\n  1: armband_right\n"
+    else:
+        names_block = "  0: armband\n"
     yaml_text = (
         f"path: {root.as_posix()}\n"
         f"train: images/train\n"
         f"val: images/val\n"
         f"names:\n"
-        f"  0: armband_left\n"
-        f"  1: armband_right\n"
+        f"{names_block}"
     )
     yaml_path.write_text(yaml_text, encoding="utf-8")
     stats = {
+        "num_classes": int(num_classes),
         "total_images": len(items),
         "train_images": len(train_set),
         "val_images": len(val_set),
-        "train_left_boxes": tr_l,
-        "train_right_boxes": tr_r,
-        "val_left_boxes": va_l,
-        "val_right_boxes": va_r,
+        "train_boxes": tr_boxes,
+        "val_boxes": va_boxes,
         "pos_images": len(pos_items),
         "neg_images": len(neg_items),
     }
-    print(f"✅ YOLO 2 クラスデータセット構築完了: {yaml_path} | {stats}")
+    print(f"✅ YOLO {num_classes} クラスデータセット構築完了: {yaml_path} | {stats}")
     return str(yaml_path), stats
 
 
 def train_armband_yolo(
     data_yaml_path: str,
     project_dir: str,
-    run_name: str = "armband_yolo11n_2cls",
+    run_name: str = "armband_yolo11n",
     base_model: str = DEFAULT_YOLO_BASE_MODEL,
     epochs: int = 80,
     imgsz: int = 640,
     batch: int = 16,
-    fliplr: float = 0.0,
+    fliplr: float = 0.5,
     device: str | int = 0,
 ) -> str:
     """
-    Ultralytics YOLO (`yolo11n.pt` 等) で 2 クラス腕飾り検出器 (left/right) を学習する。
-    ※左右を区別するため、デフォルト `fliplr=0.0`（水平反転 OFF）。
+    Ultralytics YOLO (`yolo11n.pt` 等) で腕飾り検出器を学習し、best.pt のパスを返す。
+    1 クラス (`armband`) では `fliplr=0.5` でデータ増強を有効化する。
     """
     try:
         from ultralytics import YOLO
