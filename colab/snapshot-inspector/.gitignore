@@ -1,0 +1,28 @@
+# Jupyter / Python temporary files
+.ipynb_checkpoints/
+__pycache__/
+*.py[cod]
+
+# Local datasets & archives
+data/
+*.zip
+
+# Auto-downloaded YOLO base weights in notebook cwd
+yolo11*.pt
+yolov8*.pt
+
+# Heavy / regenerable working directories under local_work/
+# (CSV labels, armband_bboxes.json, and model/ artifacts remain trackable)
+local_work/**/extracted/
+local_work/**/yolo_dataset/
+local_work/**/cache/
+local_work/**/runs/
+local_work/**/output/pass_images/
+local_work/**/output/confirmed_buckets/
+
+# Embedded-image review & annotator HTMLs and copied images
+local_work/**/*.html
+local_work/**/*.png
+local_work/**/*.jpg
+local_work/**/*.jpeg
+local_work/**/*.webp
