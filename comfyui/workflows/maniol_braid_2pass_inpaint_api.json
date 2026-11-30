@@ -12,8 +12,8 @@
     "class_type": "LoraLoader",
     "inputs": {
       "lora_name": "maniol-elvish-v4.safetensors",
-      "strength_model": 0.75,
-      "strength_clip": 0.75,
+      "strength_model": 0.95,
+      "strength_clip": 0.95,
       "model": [
         "1",
         0
@@ -240,7 +240,7 @@
   "23": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "maniol-elvish, 1girl, solo, single side braid, thin braid, red hair tie, red ribbon, light brown hair, elf, pointy ears, clean anime lineart, smooth cel shading",
+      "text": "maniol-elvish, 1girl, solo, single side braid, thin side braid, red hair tie, simple red hair band, light brown hair, elf, pointy ears, clean anime lineart, smooth cel shading",
       "clip": [
         "2",
         1
@@ -253,7 +253,7 @@
   "24": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "bad anatomy, extra hair, blurry, smudge, seam, artifact, lowres, worst quality, watermark, signature",
+      "text": "ribbon, bow, hair ribbon, hair bow, hairclip, flower, bad anatomy, extra hair, blurry, smudge, seam, artifact, lowres, worst quality, watermark, signature",
       "clip": [
         "2",
         1
@@ -328,7 +328,7 @@
       "cfg": 6.5,
       "sampler_name": "dpmpp_2m",
       "scheduler": "karras",
-      "denoise": 0.62
+      "denoise": 0.58
     },
     "_meta": {
       "title": "Pass2 KSampler (正解側付与 denoise=0.62)"

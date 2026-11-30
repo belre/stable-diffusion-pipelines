@@ -108,8 +108,8 @@
       },
       "widgets_values": [
         "maniol-elvish-v4.safetensors",
-        0.75,
-        0.75
+        0.95,
+        0.95
       ]
     },
     {
@@ -726,7 +726,7 @@
         "Node name for S&R": "CLIPTextEncode"
       },
       "widgets_values": [
-        "maniol-elvish, 1girl, solo, single side braid, thin braid, red hair tie, red ribbon, light brown hair, elf, pointy ears, clean anime lineart, smooth cel shading"
+        "maniol-elvish, 1girl, solo, single side braid, thin side braid, red hair tie, simple red hair band, light brown hair, elf, pointy ears, clean anime lineart, smooth cel shading"
       ]
     },
     {
@@ -765,7 +765,7 @@
         "Node name for S&R": "CLIPTextEncode"
       },
       "widgets_values": [
-        "bad anatomy, extra hair, blurry, smudge, seam, artifact, lowres, worst quality, watermark, signature"
+        "ribbon, bow, hair ribbon, hair bow, hairclip, flower, bad anatomy, extra hair, blurry, smudge, seam, artifact, lowres, worst quality, watermark, signature"
       ]
     },
     {
@@ -932,12 +932,12 @@
       },
       "widgets_values": [
         123456789,
-        "fixed",
+        "randomize",
         28,
         6.5,
         "dpmpp_2m",
         "karras",
-        0.62
+        0.58
       ]
     },
     {
