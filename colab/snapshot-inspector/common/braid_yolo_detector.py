@@ -96,6 +96,93 @@ def select_left_braid_bbox_candidates(
     return out
 
 
+def select_left_braid_active_learning_candidates(
+    confirmed_df: pd.DataFrame,
+    weights_path: str,
+    existing_json_path: str,
+    conf_thresh: float = 0.35,
+    max_new_items: int = 40,
+    imgsz: int = 640,
+    device: int | str = 0,
+) -> tuple[pd.DataFrame, int]:
+    """
+    既存 `braid_bboxes.json` に未収録の `braid_ok == False` 画像へ現行 YOLO を推論し、
+    取りこぼし（`0箱` または `max_conf < conf_thresh`）を優先的に最大 `max_new_items` 枚抽出する。
+
+    返り値の DataFrame は `[新規取りこぼし候補, 既存アノテーション済み全件]` の順で結合されているため、
+    そのまま `export_braid_bbox_labeling_html(..., existing_json_path=...)` に渡すと：
+      - 先頭から新規取りこぼし分だけをすぐアノテーションできる
+      - 保存時に既存アノテーション＋新規分が自動で 1 つの `braid_bboxes.json` に統合される
+    """
+    from ultralytics import YOLO
+
+    existing_items = []
+    existing_names: set[str] = set()
+    if existing_json_path and Path(existing_json_path).is_file():
+        loaded = json.loads(Path(existing_json_path).read_text(encoding="utf-8"))
+        for it in loaded.get("items", []):
+            if Path(str(it.get("file_path", ""))).is_file():
+                existing_items.append(it)
+                existing_names.add(str(it["file_name"]))
+
+    ori_col = "orientation" if "orientation" in confirmed_df.columns else "label_orientation"
+    bk_col = "confirmed_bucket" if "confirmed_bucket" in confirmed_df.columns else "repair_bucket"
+
+    unlabeled = confirmed_df[
+        (~confirmed_df["braid_ok"].astype(bool))
+        & (~confirmed_df["file_name"].astype(str).isin(existing_names))
+    ].copy()
+    unlabeled = unlabeled[unlabeled["file_path"].apply(lambda p: Path(str(p)).is_file())].reset_index(drop=True)
+
+    model = YOLO(str(weights_path))
+    scored_rows = []
+    for r in unlabeled.itertuples(index=False):
+        fpath = str(r.file_path)
+        res = model.predict(fpath, imgsz=imgsz, conf=0.10, device=device, verbose=False)[0]
+        max_conf = float(res.boxes.conf.max().item()) if (res.boxes is not None and len(res.boxes) > 0) else 0.0
+        if max_conf < conf_thresh:
+            is_fix_braid = 0 if (bk_col in unlabeled.columns and str(getattr(r, bk_col, "")) == "fix_braid_only") else 1
+            scored_rows.append(
+                {
+                    "file_name": str(r.file_name),
+                    "file_path": fpath,
+                    "orientation": str(getattr(r, ori_col, "")),
+                    "braid_ok": bool(getattr(r, "braid_ok", False)),
+                    "_pri": is_fix_braid,
+                    "_conf": max_conf,
+                }
+            )
+
+    new_df = pd.DataFrame(scored_rows)
+    if len(new_df) > 0:
+        new_df = (
+            new_df.sort_values(["_pri", "_conf", "orientation", "file_name"])
+            .head(max_new_items)
+            .drop(columns=["_pri", "_conf"])
+            .reset_index(drop=True)
+        )
+
+    existing_df = pd.DataFrame(
+        [
+            {
+                "file_name": str(it["file_name"]),
+                "file_path": str(it["file_path"]),
+                "orientation": str(it.get("orientation", "")),
+                "braid_ok": bool(it.get("braid_ok", False)),
+            }
+            for it in existing_items
+        ]
+    )
+
+    merged_df = pd.concat([new_df, existing_df], ignore_index=True).drop_duplicates(subset=["file_name"]).reset_index(drop=True)
+    n_new = int(len(new_df))
+    print(
+        f"🔍 Active Learning 抽出完了: 新規取りこぼし候補 {n_new} 枚（conf<{conf_thresh}）"
+        f" + 既存ラベル済み {len(existing_df)} 枚 = 計 {len(merged_df)} 枚"
+    )
+    return merged_df, n_new
+
+
 def export_braid_bbox_labeling_html(
     items_df: pd.DataFrame,
     output_html: str,

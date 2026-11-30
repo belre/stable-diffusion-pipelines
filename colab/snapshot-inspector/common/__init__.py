@@ -43,6 +43,7 @@ from .braid_yolo_detector import (
     build_yolo_left_braid_dataset,
     export_braid_bbox_labeling_html,
     export_left_braid_yolo_preview_html,
+    select_left_braid_active_learning_candidates,
     select_left_braid_bbox_candidates,
     train_left_braid_yolo,
 )
@@ -227,6 +228,7 @@ __all__ = [
     "save_results_to_drive",
     "save_scene_classifier_bundle",
     "select_armband_bbox_candidates",
+    "select_left_braid_active_learning_candidates",
     "select_left_braid_bbox_candidates",
     "select_wd14_active_tags",
     "show_audit_suspects",
