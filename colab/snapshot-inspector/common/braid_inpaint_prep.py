@@ -358,8 +358,8 @@ def _build_opposite_braid_erase_guide(
         x0 = max(0, int(round(x_outer)))
         x1 = min(img_w, int(round(x_inner)))
 
-    y0 = max(0, int(round(ref_y + 0.35 * scale)))
-    y1 = min(img_h, int(round(ref_y + 2.65 * scale)))
+    y0 = max(0, int(round(ref_y + 0.78 * scale)))
+    y1 = min(img_h, int(round(ref_y + 2.80 * scale)))
 
     # 顔中心（両目・鼻・口）保護マスク（探索・消去の両方で除外）
     face_protect = np.zeros((img_h, img_w), dtype=np.uint8)
@@ -395,16 +395,19 @@ def _build_opposite_braid_erase_guide(
         roi_bgr = img_bgr[y0:y1, x0:x1]
         hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
         h_ch, s_ch, v_ch = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
-        b_ch = roi_bgr[:, :, 0].astype(np.int16)
-        g_ch = roi_bgr[:, :, 1].astype(np.int16)
-        r_ch = roi_bgr[:, :, 2].astype(np.int16)
+        b_ch = roi_bgr[:, :, 0].astype(np.float32)
+        g_ch = roi_bgr[:, :, 1].astype(np.float32)
+        r_ch = roi_bgr[:, :, 2].astype(np.float32)
 
-        # 肌チーク・ピンク口・茶髪影を弾き、深紅の髪留め帯だけを抽出
+        # 茶髪・オレンジ髪影(G>>B, R/G<1.7)や肌チークを完全に弾き、深紅〜暗赤の髪留め帯だけを抽出
+        redness = r_ch - np.maximum(g_ch, b_ch)
         red_bin = (
-            ((h_ch <= 7) | (h_ch >= 172))
-            & (s_ch >= 125)
-            & (v_ch >= 50)
-            & ((r_ch - np.maximum(g_ch, b_ch)) >= 45)
+            ((h_ch <= 7) | (h_ch >= 170))
+            & (s_ch >= 105)
+            & (v_ch >= 35)
+            & (r_ch >= np.maximum(g_ch, 1.0) * 1.80)
+            & (redness >= 38.0)
+            & ((g_ch - b_ch) <= 24.0)
         ).astype(np.uint8) * 255
         # 顔保護領域の赤（口・チーク）を探索段階から除外
         red_bin[face_protect[y0:y1, x0:x1] > 0] = 0
@@ -414,8 +417,8 @@ def _build_opposite_braid_erase_guide(
         red_bin = cv2.morphologyEx(red_bin, cv2.MORPH_CLOSE, k_close)
 
         num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(red_bin, connectivity=8)
-        min_area = max(14, int(round((scale * 0.09) ** 2)))
-        max_area = int(round((scale * 0.90) ** 2))
+        min_area = max(10, int(round((scale * 0.04) ** 2)))
+        max_area = int(round((scale * 0.85) ** 2))
 
         best_score = -1.0
         best_label = -1
@@ -424,11 +427,12 @@ def _build_opposite_braid_erase_guide(
             if area < min_area or area > max_area:
                 continue
             cx_local, cy_local = float(centroids[lbl][0]), float(centroids[lbl][1])
-            # 反対側の頬〜首横の理想位置に近いほど少し加点しつつ面積優先
+            mean_red = float(redness[labels == lbl].mean())
+            # 反対側頬下〜首横の理想位置（顎〜鎖骨付近）に近いほど加点＋赤み強度重視
             ideal_x = ref_x + 0.65 * scale * outward
-            ideal_y = ref_y + 1.45 * scale
+            ideal_y = ref_y + 1.55 * scale
             dist = math.hypot((x0 + cx_local) - ideal_x, (y0 + cy_local) - ideal_y)
-            score = float(area) / (1.0 + dist / max(scale * 1.5, 1.0))
+            score = (float(area) * mean_red) / (1.0 + dist / max(scale * 1.2, 1.0))
             if score > best_score:
                 best_score = score
                 best_label = lbl
@@ -446,15 +450,15 @@ def _build_opposite_braid_erase_guide(
         empty_mask = Image.new("L", (img_w, img_h), 0)
         return orig_rgb, empty_mask, False
 
-    # 消去マスク: 検出した赤い留め具を中心に、上の三つ編み本体＋下の毛先を信頼スケールでカバー
+    # 消去マスク: 検出した赤い留め具を中心に、上の三つ編み本体〜下の広がった毛先までカバー
     mask_np = np.zeros((img_h, img_w), dtype=np.uint8)
-    p1 = (int(round(best_cx - 0.06 * scale * outward)), int(round(best_cy - 0.85 * scale)))
-    p2 = (int(round(best_cx + 0.04 * scale * outward)), int(round(best_cy + 0.58 * scale)))
-    thickness = max(18, int(round(scale * 0.44)))
+    p1 = (int(round(best_cx - 0.14 * scale * outward)), int(round(best_cy - 0.95 * scale)))
+    p2 = (int(round(best_cx + 0.12 * scale * outward)), int(round(best_cy + 0.72 * scale)))
+    thickness = max(20, int(round(scale * 0.50)))
     cv2.line(mask_np, p1, p2, 255, thickness=thickness)
 
     if best_blob_mask is not None:
-        dil_px = max(8, int(round(scale * 0.22)))
+        dil_px = max(10, int(round(scale * 0.25)))
         k_dil = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil_px * 2 + 1, dil_px * 2 + 1))
         mask_np = cv2.bitwise_or(mask_np, cv2.dilate(best_blob_mask, k_dil, iterations=1))
 
