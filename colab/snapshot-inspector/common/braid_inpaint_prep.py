@@ -34,7 +34,7 @@ def _estimate_braid_anchor(
     img_w: int,
     img_h: int,
     orientation: str = "",
-    side: str = "left",
+    side: str = "right",
     min_score: float = 0.25,
 ) -> dict | None:
     """
@@ -132,7 +132,7 @@ def _draw_procedural_braid_hint(
     scale: float,
     hair_rgb: tuple[int, int, int],
     orientation: str = "",
-    side: str = "left",
+    side: str = "right",
     length_mult: float = 1.65,
     width_mult: float = 0.26,
     curve_x_mult: float = 0.12,
@@ -285,7 +285,7 @@ def prepare_braid_inpaint_batch(
     items_df: pd.DataFrame,
     wholebody,
     output_dir: str,
-    side: str = "left",
+    side: str = "right",
     stamp_png_path: str | None = None,
     length_mult: float = 1.65,
     width_mult: float = 0.26,
