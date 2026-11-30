@@ -281,6 +281,53 @@ def _paste_braid_stamp(
     return guided, mask_img
 
 
+def _estimate_border_bg_lab(img_bgr: np.ndarray) -> tuple[np.ndarray, float]:
+    """画像外周（上・左・右）から単純背景の Lab 中央値と背景判定しきい値を推定する。"""
+    h, w = img_bgr.shape[:2]
+    bw = max(6, min(20, min(h, w) // 32))
+    strips = [
+        img_bgr[:bw, :, :].reshape(-1, 3),
+        img_bgr[:, :bw, :].reshape(-1, 3),
+        img_bgr[:, w - bw :, :].reshape(-1, 3),
+    ]
+    border_bgr = np.concatenate(strips, axis=0)
+    border_lab = cv2.cvtColor(border_bgr.reshape(-1, 1, 3), cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(np.float32)
+    bg_lab = np.median(border_lab, axis=0)
+    dists = np.linalg.norm(border_lab - bg_lab[None, :], axis=1)
+    p80 = float(np.percentile(dists, 80))
+    bg_thresh = float(np.clip(p80 + 10.0, 12.0, 26.0))
+    return bg_lab, bg_thresh
+
+
+def _sample_face_skin_lab(
+    img_bgr: np.ndarray,
+    kp: np.ndarray,
+    sc: np.ndarray,
+    scale: float,
+) -> np.ndarray:
+    """鼻・頬中心付近からキャラクターの肌色 Lab 中央値を推定する。"""
+    h, w = img_bgr.shape[:2]
+    if sc[KP["nose"]] >= 0.25:
+        cx, cy = float(kp[KP["nose"]][0]), float(kp[KP["nose"]][1])
+    elif sc[KP["left_eye"]] >= 0.25 and sc[KP["right_eye"]] >= 0.25:
+        cx = 0.5 * (float(kp[KP["left_eye"]][0]) + float(kp[KP["right_eye"]][0]))
+        cy = 0.5 * (float(kp[KP["left_eye"]][1]) + float(kp[KP["right_eye"]][1])) + 0.35 * scale
+    else:
+        return np.array([225.0, 134.0, 134.0], dtype=np.float32)
+
+    r = max(8, int(round(scale * 0.20)))
+    x0, x1 = max(0, int(round(cx)) - r), min(w, int(round(cx)) + r)
+    y0, y1 = max(0, int(round(cy)) - r), min(h, int(round(cy)) + r)
+    if x1 <= x0 + 2 or y1 <= y0 + 2:
+        return np.array([225.0, 134.0, 134.0], dtype=np.float32)
+
+    patch_lab = cv2.cvtColor(img_bgr[y0:y1, x0:x1], cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(np.float32)
+    bright = patch_lab[patch_lab[:, 0] > 155.0]
+    if len(bright) >= 12:
+        return np.median(bright, axis=0)
+    return np.median(patch_lab, axis=0)
+
+
 def _build_opposite_braid_erase_guide(
     img_bgr: np.ndarray,
     kps: np.ndarray,
@@ -288,16 +335,15 @@ def _build_opposite_braid_erase_guide(
     orientation: str = "",
     correct_side: str = "right",
     ref_scale: float | None = None,
+    hair_rgb: tuple[int, int, int] | None = None,
     mask_blur_radius: float = 6.0,
 ) -> tuple[Image.Image | None, Image.Image | None, bool]:
     """
-    反対側の頬（`correct_side="right"` のときはキャラ左頬＝画面右側）にある誤った三つ編み・赤留め具を
-    厳密な深紅 HSV+RGB 連結成分検出で特定し、OpenCV `INPAINT_TELEA` で事前消去した画像と消去マスクを返す。
-
-    NOTE:
-      - `three_quarter_right` 等では反対側の耳が遠近法で縮むため、必ず手前側アンカー基準の `ref_scale` を使用する。
-      - 頬のチークや口・肌影の誤検出を防ぐため、顔中心（目・鼻・口）を探索 ROI から除外する。
-      - 反対側に赤い留め具が検出されない場合は誤消去を防ぐため空マスク（全黒）を返す。
+    反対側の頬（`correct_side="right"` のときはキャラ左頬＝画面右側）にある誤った三つ編み・赤留め具を、
+    1. 単純背景の Lab 2値化 + Canny エッジによる前景抽出
+    2. 顔（肌色・目・鼻・口）と緑服の除外
+    3. 深紅の髪留めシードからの連結成分領域成長（Region Growing）
+    で三つ編み＋留め具＋毛先の輪郭どおりに切り出し、OpenCV `INPAINT_TELEA` 事前消去画像と消去マスクを返す。
     """
     if kps is None or len(kps) == 0:
         return None, None, False
@@ -323,15 +369,11 @@ def _build_opposite_braid_erase_guide(
             return None, None, False
         scale = float(opp_anchor["scale"])
 
-    # 反対側探索の基準点（反対側の目・耳・鼻から決定）
-    ref_x = None
-    ref_y = None
+    # 反対側探索の基準点
     if sc[opp_eye_idx] >= 0.25:
-        ref_x = float(kp[opp_eye_idx][0])
-        ref_y = float(kp[opp_eye_idx][1])
+        ref_x, ref_y = float(kp[opp_eye_idx][0]), float(kp[opp_eye_idx][1])
     elif sc[opp_ear_idx] >= 0.25:
-        ref_x = float(kp[opp_ear_idx][0])
-        ref_y = float(kp[opp_ear_idx][1])
+        ref_x, ref_y = float(kp[opp_ear_idx][0]), float(kp[opp_ear_idx][1])
     elif sc[KP["nose"]] >= 0.25:
         ref_x = float(kp[KP["nose"]][0]) + 0.35 * scale * outward
         ref_y = float(kp[KP["nose"]][1]) - 0.15 * scale
@@ -340,28 +382,32 @@ def _build_opposite_braid_erase_guide(
 
     # 反対側頬の外側〜首横・肩上までの探索 ROI
     if outward > 0:
-        x_inner = ref_x + 0.12 * scale
+        x_inner = ref_x + 0.10 * scale
         if sc[KP["nose"]] >= 0.25:
-            x_inner = max(x_inner, float(kp[KP["nose"]][0]) + 0.32 * scale)
-        x_outer = ref_x + 1.65 * scale
+            x_inner = max(x_inner, float(kp[KP["nose"]][0]) + 0.28 * scale)
+        x_outer = ref_x + 1.70 * scale
         if sc[opp_sh_idx] >= 0.25:
             x_outer = max(x_outer, float(kp[opp_sh_idx][0]) + 0.65 * scale)
-        x0 = max(0, int(round(x_inner)))
-        x1 = min(img_w, int(round(x_outer)))
+        x0, x1 = max(0, int(round(x_inner))), min(img_w, int(round(x_outer)))
     else:
-        x_inner = ref_x - 0.12 * scale
+        x_inner = ref_x - 0.10 * scale
         if sc[KP["nose"]] >= 0.25:
-            x_inner = min(x_inner, float(kp[KP["nose"]][0]) - 0.32 * scale)
-        x_outer = ref_x - 1.65 * scale
+            x_inner = min(x_inner, float(kp[KP["nose"]][0]) - 0.28 * scale)
+        x_outer = ref_x - 1.70 * scale
         if sc[opp_sh_idx] >= 0.25:
             x_outer = min(x_outer, float(kp[opp_sh_idx][0]) - 0.65 * scale)
-        x0 = max(0, int(round(x_outer)))
-        x1 = min(img_w, int(round(x_inner)))
+        x0, x1 = max(0, int(round(x_outer))), min(img_w, int(round(x_inner)))
 
-    y0 = max(0, int(round(ref_y + 0.78 * scale)))
-    y1 = min(img_h, int(round(ref_y + 2.80 * scale)))
+    # 領域成長用の広め縦範囲（こめかみ下〜胸上）と赤留め具シード用の下寄り範囲（顎〜鎖骨）
+    y0_grow = max(0, int(round(ref_y + 0.10 * scale)))
+    y0_seed = max(0, int(round(ref_y + 0.65 * scale)))
+    y1 = min(img_h, int(round(ref_y + 2.85 * scale)))
 
-    # 顔中心（両目・鼻・口）保護マスク（探索・消去の両方で除外）
+    if x1 <= x0 + 8 or y1 <= y0_seed + 8:
+        orig_rgb = Image.fromarray(cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB))
+        return orig_rgb, Image.new("L", (img_w, img_h), 0), False
+
+    # 顔中心（両目・鼻・口）保護マスク
     face_protect = np.zeros((img_h, img_w), dtype=np.uint8)
     for e_idx, r_mult in (
         (KP["left_eye"], 0.30),
@@ -377,95 +423,147 @@ def _build_opposite_braid_erase_guide(
                 thickness=-1,
             )
     if sc[KP["nose"]] >= 0.25:
-        mouth_x = int(round(kp[KP["nose"]][0]))
-        mouth_y = int(round(kp[KP["nose"]][1] + 0.42 * scale))
         cv2.circle(
             face_protect,
-            (mouth_x, mouth_y),
+            (int(round(kp[KP["nose"]][0])), int(round(kp[KP["nose"]][1] + 0.42 * scale))),
             max(12, int(round(scale * 0.36))),
             255,
             thickness=-1,
         )
 
-    found_red = False
-    best_cx, best_cy = 0.0, 0.0
-    best_blob_mask = None
+    # 1. 背景色・肌色・髪色の Lab 基準を推定
+    bg_lab, bg_thresh = _estimate_border_bg_lab(img_bgr)
+    skin_lab = _sample_face_skin_lab(img_bgr, kp, sc, scale)
+    if hair_rgb is not None:
+        h_bgr = np.array([[[hair_rgb[2], hair_rgb[1], hair_rgb[0]]]], dtype=np.uint8)
+        hair_lab = cv2.cvtColor(h_bgr, cv2.COLOR_BGR2LAB)[0, 0].astype(np.float32)
+    else:
+        hair_lab = np.array([165.0, 140.0, 152.0], dtype=np.float32)
 
-    if x1 > x0 + 6 and y1 > y0 + 6:
-        roi_bgr = img_bgr[y0:y1, x0:x1]
-        hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
-        h_ch, s_ch, v_ch = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
-        b_ch = roi_bgr[:, :, 0].astype(np.float32)
-        g_ch = roi_bgr[:, :, 1].astype(np.float32)
-        r_ch = roi_bgr[:, :, 2].astype(np.float32)
+    roi_bgr = img_bgr[y0_grow:y1, x0:x1]
+    roi_lab = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+    roi_hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
+    roi_gray = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2GRAY)
+    h_ch, s_ch, v_ch = roi_hsv[:, :, 0], roi_hsv[:, :, 1], roi_hsv[:, :, 2]
+    b_ch = roi_bgr[:, :, 0].astype(np.float32)
+    g_ch = roi_bgr[:, :, 1].astype(np.float32)
+    r_ch = roi_bgr[:, :, 2].astype(np.float32)
 
-        # 茶髪・オレンジ髪影(G>>B, R/G<1.7)や肌チークを完全に弾き、深紅〜暗赤の髪留め帯だけを抽出
-        redness = r_ch - np.maximum(g_ch, b_ch)
-        red_bin = (
-            ((h_ch <= 7) | (h_ch >= 170))
-            & (s_ch >= 105)
-            & (v_ch >= 35)
-            & (r_ch >= np.maximum(g_ch, 1.0) * 1.80)
-            & (redness >= 38.0)
-            & ((g_ch - b_ch) <= 24.0)
-        ).astype(np.uint8) * 255
-        # 顔保護領域の赤（口・チーク）を探索段階から除外
-        red_bin[face_protect[y0:y1, x0:x1] > 0] = 0
+    # 2. 単純背景 2値化 + Canny エッジによる前景マスク
+    dist_bg = np.linalg.norm(roi_lab - bg_lab[None, None, :], axis=2)
+    edges = cv2.Canny(roi_gray, 55, 150)
+    edges_dil = cv2.dilate(edges, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)), iterations=1)
+    fg_mask = (dist_bg > bg_thresh) | (edges_dil > 0)
 
-        # 細かい分断を繋ぎ、孤立ノイズを除去
-        k_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-        red_bin = cv2.morphologyEx(red_bin, cv2.MORPH_CLOSE, k_close)
+    # 3. 緑服・肌（顎・頬）マスクを除外用に作成
+    green_mask = (h_ch >= 30) & (h_ch <= 88) & (s_ch >= 40) & (v_ch >= 30)
+    dist_skin = np.linalg.norm(roi_lab - skin_lab[None, None, :], axis=2)
+    dist_hair = np.linalg.norm(roi_lab - hair_lab[None, None, :], axis=2)
+    skin_mask = (
+        ((dist_skin < 24.0) & (dist_skin < dist_hair - 3.0) & (roi_lab[:, :, 0] > 145.0))
+        | (face_protect[y0_grow:y1, x0:x1] > 0)
+    )
+    # 顎ラインの黒線越しに肌へ滲まないよう肌マスクをわずかに膨張
+    skin_dil_px = max(3, int(round(scale * 0.04)))
+    skin_protect = cv2.dilate(
+        skin_mask.astype(np.uint8) * 255,
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (skin_dil_px * 2 + 1, skin_dil_px * 2 + 1)),
+        iterations=1,
+    ) > 0
 
-        num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(red_bin, connectivity=8)
-        min_area = max(10, int(round((scale * 0.04) ** 2)))
-        max_area = int(round((scale * 0.85) ** 2))
+    # 4. 前景内の深紅〜暗赤の髪留めシードを抽出（茶髪・肌・緑服・背景を除外）
+    redness = r_ch - np.maximum(g_ch, b_ch)
+    red_bin = (
+        fg_mask
+        & (~skin_protect)
+        & (~green_mask)
+        & ((h_ch <= 8) | (h_ch >= 169))
+        & (s_ch >= 100)
+        & (v_ch >= 35)
+        & (r_ch >= np.maximum(g_ch, 1.0) * 1.75)
+        & (redness >= 35.0)
+        & ((g_ch - b_ch) <= 26.0)
+    ).astype(np.uint8) * 255
 
-        best_score = -1.0
-        best_label = -1
-        for lbl in range(1, num_labels):
-            area = int(stats[lbl, cv2.CC_STAT_AREA])
-            if area < min_area or area > max_area:
-                continue
-            cx_local, cy_local = float(centroids[lbl][0]), float(centroids[lbl][1])
-            mean_red = float(redness[labels == lbl].mean())
-            # 反対側頬下〜首横の理想位置（顎〜鎖骨付近）に近いほど加点＋赤み強度重視
-            ideal_x = ref_x + 0.65 * scale * outward
-            ideal_y = ref_y + 1.55 * scale
-            dist = math.hypot((x0 + cx_local) - ideal_x, (y0 + cy_local) - ideal_y)
-            score = (float(area) * mean_red) / (1.0 + dist / max(scale * 1.2, 1.0))
-            if score > best_score:
-                best_score = score
-                best_label = lbl
+    # シード探索は顎〜鎖骨ライン（y0_seed 以降）に限定し、頬骨横の髪影誤検出を防ぐ
+    seed_y_offset = max(0, y0_seed - y0_grow)
+    if seed_y_offset > 0:
+        red_bin[:seed_y_offset, :] = 0
 
-        if best_label > 0:
-            found_red = True
-            best_cx = float(x0 + centroids[best_label][0])
-            best_cy = float(y0 + centroids[best_label][1])
-            best_blob_mask = np.zeros((img_h, img_w), dtype=np.uint8)
-            best_blob_mask[y0:y1, x0:x1][labels == best_label] = 255
+    red_bin = cv2.morphologyEx(
+        red_bin, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    )
 
-    # 赤い留め具が反対側に無い場合は誤消去を防ぐため空マスク（Pass 1 スキップ扱い）を返す
-    if not found_red:
+    num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(red_bin, connectivity=8)
+    min_area = max(10, int(round((scale * 0.04) ** 2)))
+    max_area = int(round((scale * 0.85) ** 2))
+
+    best_score = -1.0
+    best_label = -1
+    for lbl in range(1, num_labels):
+        area = int(stats[lbl, cv2.CC_STAT_AREA])
+        if area < min_area or area > max_area:
+            continue
+        cx_local, cy_local = float(centroids[lbl][0]), float(centroids[lbl][1])
+        mean_red = float(redness[labels == lbl].mean())
+        ideal_x = ref_x + 0.65 * scale * outward
+        ideal_y = ref_y + 1.55 * scale
+        dist = math.hypot((x0 + cx_local) - ideal_x, (y0_grow + cy_local) - ideal_y)
+        score = (float(area) * mean_red) / (1.0 + dist / max(scale * 1.2, 1.0))
+        if score > best_score:
+            best_score = score
+            best_label = lbl
+
+    if best_label <= 0:
         orig_rgb = Image.fromarray(cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB))
-        empty_mask = Image.new("L", (img_w, img_h), 0)
-        return orig_rgb, empty_mask, False
+        return orig_rgb, Image.new("L", (img_w, img_h), 0), False
 
-    # 消去マスク: 検出した赤い留め具を中心に、上の三つ編み本体〜下の広がった毛先までカバー
+    best_cx_local = float(centroids[best_label][0])
+    best_cy_local = float(centroids[best_label][1])
+    seed_mask_local = (labels == best_label).astype(np.uint8) * 255
+
+    # 5. 赤留め具シードから「前景かつ非肌・非緑服」の三つ編み本体＋毛先を連結成分で領域成長
+    braid_cand = (fg_mask & (~skin_protect) & (~green_mask)).astype(np.uint8) * 255
+    # 横・縦の暴走防止コリドー（留め具を中心に三つ編み幅＋毛先長さの範囲内）
+    corridor = np.zeros_like(braid_cand)
+    cx0 = max(0, int(round(best_cx_local - 0.55 * scale)))
+    cx1 = min(braid_cand.shape[1], int(round(best_cx_local + 0.65 * scale)))
+    cy0 = max(0, int(round(best_cy_local - 1.20 * scale)))
+    cy1 = min(braid_cand.shape[0], int(round(best_cy_local + 0.90 * scale)))
+    corridor[cy0:cy1, cx0:cx1] = 255
+    braid_cand = cv2.bitwise_and(braid_cand, corridor)
+
+    # シードと近接する三つ編みピクセルが細い線で途切れないよう軽く閉じてから連結成分抽出
+    seed_dil = cv2.dilate(
+        seed_mask_local, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)), iterations=1
+    )
+    braid_cand = cv2.bitwise_or(braid_cand, seed_dil)
+    braid_cand = cv2.morphologyEx(
+        braid_cand, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+    )
+
+    n_cc, cc_labels = cv2.connectedComponents(braid_cand, connectivity=8)
+    seed_cc_ids = set(np.unique(cc_labels[seed_mask_local > 0]).tolist())
+    seed_cc_ids.discard(0)
+
+    grown_local = np.zeros_like(braid_cand)
+    for cid in seed_cc_ids:
+        grown_local[cc_labels == cid] = 255
+
+    # 輪郭の黒線（エッジ）まで綺麗に消すため適度に膨張しつつ、肌（顎・頬）は絶対に侵食しない
+    dil_px = max(6, int(round(scale * 0.09)))
+    grown_local = cv2.dilate(
+        grown_local,
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil_px * 2 + 1, dil_px * 2 + 1)),
+        iterations=1,
+    )
+    grown_local[skin_protect] = 0
+
     mask_np = np.zeros((img_h, img_w), dtype=np.uint8)
-    p1 = (int(round(best_cx - 0.14 * scale * outward)), int(round(best_cy - 0.95 * scale)))
-    p2 = (int(round(best_cx + 0.12 * scale * outward)), int(round(best_cy + 0.72 * scale)))
-    thickness = max(20, int(round(scale * 0.50)))
-    cv2.line(mask_np, p1, p2, 255, thickness=thickness)
-
-    if best_blob_mask is not None:
-        dil_px = max(10, int(round(scale * 0.25)))
-        k_dil = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil_px * 2 + 1, dil_px * 2 + 1))
-        mask_np = cv2.bitwise_or(mask_np, cv2.dilate(best_blob_mask, k_dil, iterations=1))
-
-    # 目・鼻・口は安全ガードで必ずマスクから除外
+    mask_np[y0_grow:y1, x0:x1] = grown_local
     mask_np[face_protect > 0] = 0
 
-    # OpenCV Telea で反対側の三つ編み・赤留め具を事前消去（SDXL の残像再描画を防止）
+    # OpenCV Telea で反対側の三つ編み・赤留め具を事前消去
     telea_bgr = cv2.inpaint(img_bgr, mask_np, inpaintRadius=11, flags=cv2.INPAINT_TELEA)
     erase_guided = Image.fromarray(cv2.cvtColor(telea_bgr, cv2.COLOR_BGR2RGB))
 
@@ -552,6 +650,7 @@ def prepare_braid_inpaint_batch(
         rgb_arr = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
         base_rgb = Image.fromarray(rgb_arr)
 
+        hair_rgb = _sample_local_hair_rgb(rgb_arr, anchor["x_top"], anchor["y_top"], anchor["scale"])
         if stamp_rgba is not None:
             guided_img, mask_img = _paste_braid_stamp(
                 base_rgb=base_rgb,
@@ -564,7 +663,6 @@ def prepare_braid_inpaint_batch(
                 mask_blur_radius=mask_blur_radius,
             )
         else:
-            hair_rgb = _sample_local_hair_rgb(rgb_arr, anchor["x_top"], anchor["y_top"], anchor["scale"])
             guided_img, mask_img = _draw_procedural_braid_hint(
                 base_rgb=base_rgb,
                 x_top=anchor["x_top"],
@@ -596,6 +694,7 @@ def prepare_braid_inpaint_batch(
                 orientation=ori,
                 correct_side=side,
                 ref_scale=anchor["scale"],
+                hair_rgb=hair_rgb,
                 mask_blur_radius=mask_blur_radius,
             )
             if eg_img is not None and em_img is not None:
