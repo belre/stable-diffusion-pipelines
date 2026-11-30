@@ -194,8 +194,8 @@ def _draw_procedural_braid_hint(
     t_tie = 0.78
     y_tie = y_top + t_tie * braid_len
     x_tie = x_top + math.sin(t_tie * math.pi * 0.85) * (scale * curve_x_mult * curve_dir)
-    tie_rx = braid_w * 0.72
-    tie_ry = max(4.5, braid_w * 0.44)
+    tie_rx = braid_w * 0.62
+    tie_ry = max(3.5, braid_w * 0.34)
     odraw.rounded_rectangle(
         [x_tie - tie_rx - 1, y_tie - tie_ry - 1, x_tie + tie_rx + 1, y_tie + tie_ry + 1],
         radius=max(2, int(tie_ry * 0.5)),
@@ -652,14 +652,10 @@ def _build_yolo_erase_guide(
         bw = max(4.0, float(x2 - x1))
         bh = max(4.0, float(y2 - y1))
         cx = int(round(0.5 * (x1 + x2)))
-        # 髪留めの下に広がる毛先が楕円の丸みからハミ出ないよう、下方向を +25% 伸ばした丸カプセルにする
-        top_y = int(round(y1 - bh * 0.08))
-        bot_y = int(round(y2 + bh * 0.26))
-        thickness = max(12, int(round(bw * (1.0 + pad_ratio * 2.0))))
-        r_cap = max(4, thickness // 2)
-        p1_y = min(bot_y, top_y + r_cap)
-        p2_y = max(p1_y, bot_y - r_cap)
-        cv2.line(mask_np, (cx, p1_y), (cx, p2_y), 255, thickness=thickness)
+        cy = int(round(0.5 * (y1 + y2)))
+        rx = max(6, int(round(bw * (0.5 + pad_ratio))))
+        ry = max(6, int(round(bh * (0.5 + pad_ratio))))
+        cv2.ellipse(mask_np, (cx, cy), (rx, ry), 0.0, 0.0, 360.0, 255, thickness=-1)
 
     # 目・鼻・口を安全ガードでマスクから除外
     if kps is not None and len(kps) > 0:

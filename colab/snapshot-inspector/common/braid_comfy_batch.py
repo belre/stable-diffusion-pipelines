@@ -39,8 +39,8 @@ DEFAULT_PASS1_NEG = (
     "ponytail, artifact, blurry, smudge, seam, lowres, worst quality, watermark"
 )
 DEFAULT_PASS2_POS = (
-    "maniol-elvish, 1girl, solo, single side braid, thin side braid, (red hair tie:1.25), "
-    "vivid red hair band, light brown hair, elf, pointy ears, clean anime lineart, smooth cel shading"
+    "maniol-elvish, 1girl, solo, single side braid, thin side braid, red hair tie, "
+    "simple red hair band, light brown hair, elf, pointy ears, clean anime lineart, smooth cel shading"
 )
 DEFAULT_PASS2_NEG = (
     "ribbon, bow, hair ribbon, hair bow, hairclip, flower, bad anatomy, extra hair, "
@@ -243,8 +243,8 @@ def _crop_upscale_inpaint_stitch(
     lora_name: str | None = None,
     lora_strength: float = 0.95,
     work_size: int = 768,
-    context_mult: float = 2.2,
-    min_crop_px: int = 224,
+    context_mult: float = 3.2,
+    min_crop_px: int = 256,
     tag: str = "pass",
 ) -> tuple[Image.Image, bool, dict]:
     """
@@ -253,9 +253,7 @@ def _crop_upscale_inpaint_stitch(
     """
     mask_l = mask_img.convert("L")
     mask_np = np.array(mask_l, dtype=np.uint8)
-    ys, xs = np.where(mask_np > 128)
-    if len(xs) == 0:
-        ys, xs = np.where(mask_np > 12)
+    ys, xs = np.where(mask_np > 12)
     if len(xs) == 0:
         return base_img.copy(), False, {"skipped": True}
 
@@ -265,7 +263,7 @@ def _crop_upscale_inpaint_stitch(
     bw, bh = x1 - x0, y1 - y0
     cx, cy = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
 
-    # フェザー外周を除いたコア領域基準で 2〜3 倍拡大できるよう正方形クロップを計算
+    # 遠景でも顔・髪・背景の文脈を含めつつ 2〜3 倍拡大できるよう正方形クロップを計算
     side = int(round(max(bw, bh) * context_mult))
     side = max(min_crop_px, min(side, min(img_w, img_h)))
 
@@ -346,7 +344,7 @@ def run_braid_comfy_batch(
     pass2_pos: str = DEFAULT_PASS2_POS,
     pass2_neg: str = DEFAULT_PASS2_NEG,
     work_size: int = 768,
-    context_mult: float = 2.2,
+    context_mult: float = 3.2,
     seeds: list[int] | None = None,
     max_items: int | None = None,
 ) -> pd.DataFrame:
