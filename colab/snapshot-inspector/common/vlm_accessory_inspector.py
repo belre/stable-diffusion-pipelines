@@ -635,8 +635,27 @@ def export_vlm_accessory_review_html(
         tie_str = f", tie={red_tie}" if red_tie else ""
         p_arm_val = getattr(r, "p_armband_ok", None)
         p_braid_val = getattr(r, "p_braid_ok", None)
-        init_arm_ok = (float(p_arm_val) >= 0.5) if (p_arm_val is not None and p_arm_val == p_arm_val) else bool(getattr(r, "armband_ok", False))
-        init_braid_ok = (float(p_braid_val) >= 0.5) if (p_braid_val is not None and p_braid_val == p_braid_val) else bool(getattr(r, "braid_ok", False))
+        raw_arm_status = str(getattr(r, "armband_status", "") or "").strip().lower()
+        if raw_arm_status in ("ok", "hidden", "ng"):
+            init_arm_status = raw_arm_status
+        else:
+            init_arm_ok = (
+                (float(p_arm_val) >= 0.5)
+                if (p_arm_val is not None and p_arm_val == p_arm_val)
+                else bool(getattr(r, "armband_ok", False))
+            )
+            arm_l_raw = str(getattr(r, "armband_left", "") or "").strip().lower()
+            if not init_arm_ok:
+                init_arm_status = "ng"
+            elif arm_l_raw == "occluded":
+                init_arm_status = "hidden"
+            else:
+                init_arm_status = "ok"
+        init_braid_ok = (
+            (float(p_braid_val) >= 0.5)
+            if (p_braid_val is not None and p_braid_val == p_braid_val)
+            else bool(getattr(r, "braid_ok", False))
+        )
         cards.append(
             {
                 "id": idx,
@@ -644,7 +663,8 @@ def export_vlm_accessory_review_html(
                 "file_path": str(r.file_path),
                 "leaf": str(r.leaf_path),
                 "ori": str(r.orientation),
-                "arm_ok": init_arm_ok,
+                "arm_status": init_arm_status,
+                "arm_ok": init_arm_status != "ng",
                 "braid_ok": init_braid_ok,
                 "pass_all": bool(r.pass_all),
                 "pass_core": bool(r.pass_core),
@@ -667,7 +687,7 @@ def export_vlm_accessory_review_html(
 <meta charset="utf-8" />
 <title>{safe_title}</title>
 <style>
-  :root {{ --bg:#12141a; --card:#1b1f29; --fg:#e8ecf2; --muted:#9aa5b5; --ok:#4cd97b; --ng:#ff6b6b; --cyan:#58a6ff; --amber:#f0b429; --border:#2b3242; }}
+  :root {{ --bg:#12141a; --card:#1b1f29; --fg:#e8ecf2; --muted:#9aa5b5; --ok:#4cd97b; --ng:#ff6b6b; --cyan:#58a6ff; --amber:#f0b429; --purple:#a371f7; --border:#2b3242; }}
   * {{ box-sizing:border-box; }}
   body {{ margin:0; font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:var(--bg); color:var(--fg); }}
   header {{ position:sticky; top:0; z-index:20; background:#161922ee; border-bottom:1px solid var(--border); padding:10px 16px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; }}
@@ -679,9 +699,10 @@ def export_vlm_accessory_review_html(
   button.dl2 {{ background:#238636; border-color:#2ea043; color:#fff; }}
   button.dl2:hover {{ background:#2ea043; }}
   .stats {{ width:100%; font-size:12px; color:var(--muted); margin-top:2px; }}
-  .grid {{ display:grid; grid-template-columns:repeat(auto-fill, minmax(275px, 1fr)); gap:14px; padding:16px; }}
+  .grid {{ display:grid; grid-template-columns:repeat(auto-fill, minmax(280px, 1fr)); gap:14px; padding:16px; }}
   .card {{ background:var(--card); border:2px solid var(--border); border-radius:10px; overflow:hidden; display:flex; flex-direction:column; }}
   .card.b-both_ok {{ border-color:#2ea043aa; }}
+  .card.b-hidden_arm_ok {{ border-color:#a371f7aa; }}
   .card.b-fix_braid_only {{ border-color:#58a6ffaa; }}
   .card.b-fix_armband_only {{ border-color:#f0b429aa; }}
   .card.changed {{ box-shadow:0 0 0 2px #f2cc60cc; }}
@@ -689,16 +710,18 @@ def export_vlm_accessory_review_html(
   .thumb img {{ width:100%; height:100%; object-fit:contain; }}
   .badge {{ position:absolute; top:8px; left:8px; padding:2px 7px; border-radius:4px; font-size:11px; font-weight:700; }}
   .badge.both_ok {{ background:var(--ok); color:#061a0e; }}
+  .badge.hidden_arm_ok {{ background:var(--purple); color:#120726; }}
   .badge.fix_braid_only {{ background:var(--cyan); color:#051324; }}
   .badge.fix_armband_only {{ background:var(--amber); color:#1f1300; }}
   .badge.both_ng {{ background:var(--ng); color:#1a0a0a; }}
   .meta {{ padding:10px; font-size:11.5px; line-height:1.45; color:var(--muted); word-break:break-all; flex:1; }}
   .meta b {{ color:var(--fg); }}
   .actions {{ padding:8px 10px; border-top:1px solid var(--border); display:flex; flex-direction:column; gap:6px; }}
-  .action-row {{ display:flex; align-items:center; gap:6px; }}
-  .action-lbl {{ width:52px; font-size:11.5px; color:var(--muted); font-weight:600; flex-shrink:0; }}
-  .action-row button {{ flex:1; padding:5px 6px; font-size:11.5px; }}
+  .action-row {{ display:flex; align-items:center; gap:5px; }}
+  .action-lbl {{ width:48px; font-size:11.5px; color:var(--muted); font-weight:600; flex-shrink:0; }}
+  .action-row button {{ flex:1; padding:5px 4px; font-size:11.5px; }}
   .action-row button.keep-on {{ background:#238636; border-color:#2ea043; color:#fff; }}
+  .action-row button.hid-on {{ background:#6e40c9; border-color:#8957e5; color:#fff; }}
   .action-row button.drop-on {{ background:#da3633; border-color:#f85149; color:#fff; }}
   .modal {{ position:fixed; inset:0; background:#000000dd; display:none; align-items:center; justify-content:center; z-index:50; }}
   .modal.open {{ display:flex; }}
@@ -711,7 +734,9 @@ def export_vlm_accessory_review_html(
   <select id="oriF"><option value="all">向き: すべて</option></select>
   <select id="armF">
     <option value="all">腕飾り: すべて</option>
-    <option value="ok">腕飾り: OK のみ</option>
+    <option value="ok">腕飾り: OK のみ（視認）</option>
+    <option value="hidden">腕飾り: 隠れ/枠外 のみ</option>
+    <option value="acceptable">腕飾り: OK + 隠れ（許容）</option>
     <option value="ng">腕飾り: NG のみ</option>
   </select>
   <select id="braidF">
@@ -721,22 +746,23 @@ def export_vlm_accessory_review_html(
   </select>
   <select id="bucketF">
     <option value="all">バケット: すべて</option>
-    <option value="both_ok">両方 OK (both_ok)</option>
-    <option value="fix_braid_only">髪留めのみ補修 (fix_braid_only)</option>
-    <option value="fix_armband_only">腕飾りのみ補修 (fix_armband_only)</option>
-    <option value="both_ng">両方 NG (both_ng)</option>
+    <option value="both_ok">両方 OK (腕視認+髪OK)</option>
+    <option value="hidden_arm_ok">腕隠れ + 髪OK</option>
+    <option value="fix_braid_only">髪留めのみ補修</option>
+    <option value="fix_armband_only">腕飾りのみ補修</option>
+    <option value="both_ng">両方 NG</option>
     <option value="changed">手動変更ありのみ</option>
   </select>
-  <input id="qBox" type="text" placeholder="ファイル名/理由/メモで検索" size="24" />
+  <input id="qBox" type="text" placeholder="ファイル名/理由/メモで検索" size="22" />
   <button class="dl" id="dlAllBtn">📥 全件確定 CSV</button>
-  <button class="dl2" id="dlPassBtn">📥 両方 OK のみ CSV</button>
+  <button class="dl2" id="dlPassBtn">📥 許容 PASS のみ CSV</button>
   <div class="stats" id="st"></div>
 </header>
 <main class="grid" id="grid"></main>
 <div class="modal" id="modal"><img id="mImg" src="" /></div>
 <script>
 const DATA = {data_json};
-const ARM_OK = new Map(DATA.map(d => [d.id, !!d.arm_ok]));
+const ARM_ST = new Map(DATA.map(d => [d.id, d.arm_status || (d.arm_ok ? "ok" : "ng")]));
 const BRAID_OK = new Map(DATA.map(d => [d.id, !!d.braid_ok]));
 
 const grid = document.getElementById("grid");
@@ -751,7 +777,6 @@ const mImg = document.getElementById("mImg");
 const dlAllBtn = document.getElementById("dlAllBtn");
 const dlPassBtn = document.getElementById("dlPassBtn");
 
-// 向きプルダウンを自動生成
 for (const ori of [...new Set(DATA.map(d => d.ori))].sort()) {{
   const opt = document.createElement("option");
   opt.value = ori;
@@ -759,35 +784,38 @@ for (const ori of [...new Set(DATA.map(d => d.ori))].sort()) {{
   oriF.appendChild(opt);
 }}
 
-function getBucket(a, b) {{
-  if (a && b) return "both_ok";
-  if (a && !b) return "fix_braid_only";
-  if (!a && b) return "fix_armband_only";
+function getBucket(armSt, bOk) {{
+  if (armSt === "ok" && bOk) return "both_ok";
+  if (armSt === "hidden" && bOk) return "hidden_arm_ok";
+  if (armSt !== "ng" && !bOk) return "fix_braid_only";
+  if (armSt === "ng" && bOk) return "fix_armband_only";
   return "both_ng";
 }}
 
 const BUCKET_LABEL = {{
   both_ok: "両方 OK",
+  hidden_arm_ok: "腕隠れ+髪OK",
   fix_braid_only: "髪留め補修",
   fix_armband_only: "腕飾り補修",
   both_ng: "両方 NG",
 }};
 
 function updateStats(shownCount) {{
-  const c = {{ both_ok: 0, fix_braid_only: 0, fix_armband_only: 0, both_ng: 0 }};
-  let armOk = 0, braidOk = 0, changed = 0;
+  const c = {{ both_ok: 0, hidden_arm_ok: 0, fix_braid_only: 0, fix_armband_only: 0, both_ng: 0 }};
+  let armOk = 0, armHid = 0, braidOk = 0, changed = 0;
   for (const d of DATA) {{
-    const a = ARM_OK.get(d.id);
+    const a = ARM_ST.get(d.id);
     const b = BRAID_OK.get(d.id);
-    if (a) armOk++;
+    if (a === "ok") armOk++;
+    if (a === "hidden") armHid++;
     if (b) braidOk++;
-    if (a !== !!d.arm_ok || b !== !!d.braid_ok) changed++;
+    if (a !== d.arm_status || b !== !!d.braid_ok) changed++;
     c[getBucket(a, b)]++;
   }}
   st.textContent =
     `表示: ${{shownCount}} / ${{DATA.length}} 枚 | ` +
-    `腕OK: ${{armOk}} / 髪留めOK: ${{braidOk}} | ` +
-    `両方OK: ${{c.both_ok}} / 髪留め補修: ${{c.fix_braid_only}} / 腕補修: ${{c.fix_armband_only}} / 両方NG: ${{c.both_ng}}` +
+    `腕(OK:${{armOk}}, 隠れ:${{armHid}}) / 髪OK:${{braidOk}} | ` +
+    `両方OK:${{c.both_ok}} / 腕隠れ+髪OK:${{c.hidden_arm_ok}} / 髪補修:${{c.fix_braid_only}} / 腕補修:${{c.fix_armband_only}} / 両方NG:${{c.both_ng}}` +
     (changed ? ` | 手動変更: ${{changed}} 件` : "");
 }}
 
@@ -798,13 +826,15 @@ function render() {{
   const kfv = bucketF.value;
   const q = qBox.value.trim().toLowerCase();
   const list = DATA.filter(d => {{
-    const a = ARM_OK.get(d.id);
+    const a = ARM_ST.get(d.id);
     const b = BRAID_OK.get(d.id);
     const bk = getBucket(a, b);
-    const chg = (a !== !!d.arm_ok) || (b !== !!d.braid_ok);
+    const chg = (a !== d.arm_status) || (b !== !!d.braid_ok);
     if (ofv !== "all" && d.ori !== ofv) return false;
-    if (afv === "ok" && !a) return false;
-    if (afv === "ng" && a) return false;
+    if (afv === "ok" && a !== "ok") return false;
+    if (afv === "hidden" && a !== "hidden") return false;
+    if (afv === "acceptable" && a === "ng") return false;
+    if (afv === "ng" && a !== "ng") return false;
     if (bfv === "ok" && !b) return false;
     if (bfv === "ng" && b) return false;
     if (kfv === "changed" && !chg) return false;
@@ -815,10 +845,10 @@ function render() {{
   updateStats(list.length);
   grid.innerHTML = "";
   for (const d of list) {{
-    const a = ARM_OK.get(d.id);
+    const a = ARM_ST.get(d.id);
     const b = BRAID_OK.get(d.id);
     const bk = getBucket(a, b);
-    const chg = (a !== !!d.arm_ok) || (b !== !!d.braid_ok);
+    const chg = (a !== d.arm_status) || (b !== !!d.braid_ok);
     const card = document.createElement("div");
     card.className = `card b-${{bk}} ${{chg ? "changed" : ""}}`;
     card.innerHTML = `
@@ -836,8 +866,9 @@ function render() {{
       <div class="actions">
         <div class="action-row">
           <span class="action-lbl">腕飾り</span>
-          <button class="arm-ok ${{a ? "keep-on" : ""}}">✅ OK</button>
-          <button class="arm-ng ${{!a ? "drop-on" : ""}}">❌ NG</button>
+          <button class="arm-ok ${{a === "ok" ? "keep-on" : ""}}">✅ OK</button>
+          <button class="arm-hid ${{a === "hidden" ? "hid-on" : ""}}">🫥 隠れ</button>
+          <button class="arm-ng ${{a === "ng" ? "drop-on" : ""}}">❌ NG</button>
         </div>
         <div class="action-row">
           <span class="action-lbl">髪留め</span>
@@ -847,8 +878,9 @@ function render() {{
       </div>
     `;
     card.querySelector(".thumb").onclick = () => {{ mImg.src = d.img; modal.classList.add("open"); }};
-    card.querySelector(".arm-ok").onclick = () => {{ ARM_OK.set(d.id, true); render(); }};
-    card.querySelector(".arm-ng").onclick = () => {{ ARM_OK.set(d.id, false); render(); }};
+    card.querySelector(".arm-ok").onclick = () => {{ ARM_ST.set(d.id, "ok"); render(); }};
+    card.querySelector(".arm-hid").onclick = () => {{ ARM_ST.set(d.id, "hidden"); render(); }};
+    card.querySelector(".arm-ng").onclick = () => {{ ARM_ST.set(d.id, "ng"); render(); }};
     card.querySelector(".br-ok").onclick = () => {{ BRAID_OK.set(d.id, true); render(); }};
     card.querySelector(".br-ng").onclick = () => {{ BRAID_OK.set(d.id, false); render(); }};
     grid.appendChild(card);
@@ -871,28 +903,29 @@ function downloadCsv(rows, filename) {{
 dlAllBtn.onclick = () => {{
   const header = [
     "file_name", "file_path", "leaf_path", "orientation",
-    "pred_armband_ok", "pred_braid_ok",
-    "armband_ok", "braid_ok", "pass_core", "confirmed_bucket", "changed"
+    "pred_armband_status", "pred_braid_ok",
+    "armband_status", "armband_ok", "braid_ok", "pass_core", "confirmed_bucket", "changed"
   ];
   const lines = [header.join(",")];
   for (const d of DATA) {{
-    const a = ARM_OK.get(d.id);
+    const a = ARM_ST.get(d.id);
     const b = BRAID_OK.get(d.id);
+    const armAcceptable = (a !== "ng");
     const bk = getBucket(a, b);
-    const chg = (a !== !!d.arm_ok) || (b !== !!d.braid_ok);
-    lines.push([d.file_name, d.file_path, d.leaf, d.ori, d.arm_ok, d.braid_ok, a, b, (a && b), bk, chg].map(csvEsc).join(","));
+    const chg = (a !== d.arm_status) || (b !== !!d.braid_ok);
+    lines.push([d.file_name, d.file_path, d.leaf, d.ori, d.arm_status, d.braid_ok, a, armAcceptable, b, (armAcceptable && b), bk, chg].map(csvEsc).join(","));
   }}
   downloadCsv(lines, "confirmed_accessory_labels.csv");
 }};
 
 dlPassBtn.onclick = () => {{
-  const header = ["file_name", "file_path", "leaf_path", "orientation", "armband_ok", "braid_ok", "confirmed_pass"];
+  const header = ["file_name", "file_path", "leaf_path", "orientation", "armband_status", "armband_ok", "braid_ok", "confirmed_pass"];
   const lines = [header.join(",")];
   for (const d of DATA) {{
-    const a = ARM_OK.get(d.id);
+    const a = ARM_ST.get(d.id);
     const b = BRAID_OK.get(d.id);
-    if (!(a && b)) continue;
-    lines.push([d.file_name, d.file_path, d.leaf, d.ori, a, b, true].map(csvEsc).join(","));
+    if (!(a !== "ng" && b)) continue;
+    lines.push([d.file_name, d.file_path, d.leaf, d.ori, a, true, b, true].map(csvEsc).join(","));
   }}
   downloadCsv(lines, "confirmed_pass.csv");
 }};
