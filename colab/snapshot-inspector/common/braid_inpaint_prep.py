@@ -281,12 +281,93 @@ def _paste_braid_stamp(
     return guided, mask_img
 
 
+def _build_opposite_braid_erase_guide(
+    img_bgr: np.ndarray,
+    kps: np.ndarray,
+    scores: np.ndarray,
+    orientation: str = "",
+    correct_side: str = "right",
+    mask_blur_radius: float = 6.0,
+) -> tuple[Image.Image | None, Image.Image | None, bool]:
+    """
+    反対側の頬（`correct_side="right"` のときはキャラ左頬＝画面右側）にある誤った三つ編み・赤留め具を
+    HSV 赤色検出＋アンカー位置から特定し、OpenCV `INPAINT_TELEA` で事前消去した画像と消去マスクを返す。
+    """
+    img_h, img_w = img_bgr.shape[:2]
+    opp_side = "left" if str(correct_side).strip().lower() == "right" else "right"
+    opp_anchor = _estimate_braid_anchor(
+        kps, scores, img_w=img_w, img_h=img_h, orientation=orientation, side=opp_side
+    )
+    if opp_anchor is None:
+        return None, None, False
+
+    ox = opp_anchor["x_top"]
+    oy = opp_anchor["y_top"]
+    scale = opp_anchor["scale"]
+    outward = 1.0 if opp_side == "left" else -1.0
+
+    # 反対側頬〜顎下・首横の探索 ROI で赤い留め具ピクセルを探す
+    x0 = max(0, int(round(ox - (0.45 if outward > 0 else 0.90) * scale)))
+    x1 = min(img_w, int(round(ox + (0.90 if outward > 0 else 0.45) * scale)))
+    y0 = max(0, int(round(oy + 0.15 * scale)))
+    y1 = min(img_h, int(round(oy + 2.15 * scale)))
+
+    found_red = False
+    rx, ry = ox + 0.10 * scale * outward, oy + 1.25 * scale
+    if x1 > x0 + 4 and y1 > y0 + 4:
+        roi_bgr = img_bgr[y0:y1, x0:x1]
+        hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
+        h_ch, s_ch, v_ch = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+        red_mask = ((h_ch <= 12) | (h_ch >= 168)) & (s_ch >= 95) & (v_ch >= 70)
+        ys, xs = np.where(red_mask)
+        if len(xs) >= 8:
+            found_red = True
+            rx = float(x0 + np.median(xs))
+            ry = float(y0 + np.median(ys))
+
+    # 消去マスク（カプセル形状: 赤留め具を中心に上下の三つ編み本体＋毛先をカバー）
+    mask_np = np.zeros((img_h, img_w), dtype=np.uint8)
+    if found_red:
+        p1 = (int(round(rx - 0.12 * scale * outward)), int(round(ry - 0.72 * scale)))
+        p2 = (int(round(rx + 0.10 * scale * outward)), int(round(ry + 0.55 * scale)))
+        thickness = max(14, int(round(scale * 0.62)))
+    else:
+        p1 = (int(round(ox + 0.05 * scale * outward)), int(round(oy + 0.45 * scale)))
+        p2 = (int(round(ox + 0.15 * scale * outward)), int(round(oy + 1.75 * scale)))
+        thickness = max(14, int(round(scale * 0.56)))
+
+    cv2.line(mask_np, p1, p2, 255, thickness=thickness)
+    # 目・顔中心を誤って消さないよう、両目の近傍を安全ガードでマスクから除外
+    kp = kps[0]
+    sc = scores[0]
+    for e_idx in (KP["left_eye"], KP["right_eye"], KP["nose"]):
+        if sc[e_idx] >= 0.25:
+            cv2.circle(
+                mask_np,
+                (int(round(kp[e_idx][0])), int(round(kp[e_idx][1]))),
+                max(8, int(round(scale * 0.28))),
+                0,
+                thickness=-1,
+            )
+
+    # OpenCV Telea で反対側の三つ編み・赤留め具を事前消去（SDXL の残像再描画を防止）
+    telea_bgr = cv2.inpaint(img_bgr, mask_np, inpaintRadius=9, flags=cv2.INPAINT_TELEA)
+    erase_guided = Image.fromarray(cv2.cvtColor(telea_bgr, cv2.COLOR_BGR2RGB))
+
+    erase_mask_img = Image.fromarray(mask_np, mode="L")
+    if mask_blur_radius > 0:
+        erase_mask_img = erase_mask_img.filter(ImageFilter.GaussianBlur(radius=float(mask_blur_radius)))
+
+    return erase_guided, erase_mask_img, found_red
+
+
 def prepare_braid_inpaint_batch(
     items_df: pd.DataFrame,
     wholebody,
     output_dir: str,
     side: str = "right",
     stamp_png_path: str | None = None,
+    generate_erase_mask: bool = True,
     length_mult: float = 1.65,
     width_mult: float = 0.26,
     mask_dilate_mult: float = 0.22,
@@ -294,15 +375,18 @@ def prepare_braid_inpaint_batch(
     max_items: int | None = None,
 ) -> pd.DataFrame:
     """
-    `fix_braid_only` 等の対象画像群に対し、指定側（`side="left"` = キャラ左頬・画面右側 /
-    `side="right"` = キャラ右頬・画面左側）の三つ編みカラーヒント（または透過スタンプ）を
-    自動配置した `guided/<name>.png` と `masks/<name>_mask.png` を一括生成する。
+    `fix_braid_only` 等の対象画像群に対し、
+      - Pass 1 (反対側消去): `erase_guided/<name>.png` (Telea 事前消去) + `erase_masks/<name>_erase_mask.png`
+      - Pass 2 (正解側付与): `guided/<name>.png` (カラーヒント/スタンプ) + `masks/<name>_mask.png`
+    を一括生成する。
     """
     out_root = Path(output_dir)
     guided_dir = out_root / "guided"
     mask_dir = out_root / "masks"
-    guided_dir.mkdir(parents=True, exist_ok=True)
-    mask_dir.mkdir(parents=True, exist_ok=True)
+    erase_guided_dir = out_root / "erase_guided"
+    erase_mask_dir = out_root / "erase_masks"
+    for _d in (guided_dir, mask_dir, erase_guided_dir, erase_mask_dir):
+        _d.mkdir(parents=True, exist_ok=True)
 
     stamp_rgba = (
         Image.open(stamp_png_path).convert("RGBA")
@@ -340,6 +424,9 @@ def prepare_braid_inpaint_batch(
                     "status": "pose_failed",
                     "guided_path": "",
                     "mask_path": "",
+                    "erase_guided_path": "",
+                    "erase_mask_path": "",
+                    "erase_found_red": False,
                     "x_top": None,
                     "y_top": None,
                     "head_scale": None,
@@ -383,6 +470,26 @@ def prepare_braid_inpaint_batch(
         guided_img.save(g_path)
         mask_img.save(m_path)
 
+        eg_path_str = ""
+        em_path_str = ""
+        found_red = False
+        if generate_erase_mask:
+            eg_img, em_img, found_red = _build_opposite_braid_erase_guide(
+                img_bgr=img_bgr,
+                kps=kps,
+                scores=scores,
+                orientation=ori,
+                correct_side=side,
+                mask_blur_radius=mask_blur_radius,
+            )
+            if eg_img is not None and em_img is not None:
+                eg_path = erase_guided_dir / f"{stem}.png"
+                em_path = erase_mask_dir / f"{stem}_erase_mask.png"
+                eg_img.save(eg_path)
+                em_img.save(em_path)
+                eg_path_str = str(eg_path)
+                em_path_str = str(em_path)
+
         rows.append(
             {
                 "file_name": fname,
@@ -392,6 +499,9 @@ def prepare_braid_inpaint_batch(
                 "status": "ok",
                 "guided_path": str(g_path),
                 "mask_path": str(m_path),
+                "erase_guided_path": eg_path_str,
+                "erase_mask_path": em_path_str,
+                "erase_found_red": bool(found_red),
                 "x_top": round(anchor["x_top"], 1),
                 "y_top": round(anchor["y_top"], 1),
                 "head_scale": round(anchor["scale"], 1),
@@ -400,11 +510,17 @@ def prepare_braid_inpaint_batch(
 
     res_df = pd.DataFrame(rows)
     ok_cnt = int((res_df["status"] == "ok").sum()) if len(res_df) > 0 else 0
-    print(f"✅ 三つ編み Inpaint ガイド生成完了 ({mode_name}): {ok_cnt} / {len(res_df)} 枚 -> {out_root}")
+    red_cnt = int(res_df["erase_found_red"].sum()) if "erase_found_red" in res_df.columns else 0
+    print(
+        f"✅ 三つ編み Inpaint ガイド生成完了 ({mode_name}): {ok_cnt}/{len(res_df)} 枚 "
+        f"| 反対側赤留め具検出: {red_cnt} 枚 -> {out_root}"
+    )
     return res_df
 
 
 def _pil_to_b64_jpeg(path: str, max_side: int = 340) -> str:
+    if not path or not Path(path).is_file():
+        return ""
     with Image.open(path) as im:
         im = im.convert("RGB")
         if max(im.width, im.height) > max_side:
@@ -418,19 +534,26 @@ def _pil_to_b64_jpeg(path: str, max_side: int = 340) -> str:
 def export_inpaint_prep_preview_html(
     prep_df: pd.DataFrame,
     output_html: str,
-    title: str = "Braid Inpaint Guide Preview (Orig | Color-Hint | Mask)",
+    title: str = "Braid Inpaint Guide Preview (Erase Pass 1 + Add Pass 2)",
     max_items: int = 120,
 ) -> str:
-    """元画像 / カラーヒント適用画像 / Inpaint マスクの 3 枚並びプレビュー HTML を生成する。"""
+    """元画像 / 反対側消去ガイド / 消去マスク / 正解側カラーヒント / 付与マスクのプレビュー HTML を生成する。"""
     ok_df = prep_df[prep_df["status"] == "ok"].head(max_items)
     cards = []
     for r in ok_df.itertuples(index=False):
+        found_red = bool(getattr(r, "erase_found_red", False))
         cards.append(
             {
                 "file_name": str(r.file_name),
                 "ori": str(r.orientation),
-                "info": f"mode={r.mode} | anchor=({r.x_top}, {r.y_top}) | scale={r.head_scale}",
+                "found_red": found_red,
+                "info": (
+                    f"mode={r.mode} | anchor=({r.x_top}, {r.y_top}) | scale={r.head_scale} | "
+                    f"反対側赤留め具={'検出あり' if found_red else 'なし(推定位置)'}"
+                ),
                 "orig": _pil_to_b64_jpeg(str(r.file_path)),
+                "erase_guided": _pil_to_b64_jpeg(str(getattr(r, "erase_guided_path", ""))),
+                "erase_mask": _pil_to_b64_jpeg(str(getattr(r, "erase_mask_path", ""))),
                 "guided": _pil_to_b64_jpeg(str(r.guided_path)),
                 "mask": _pil_to_b64_jpeg(str(r.mask_path)),
             }
@@ -446,20 +569,21 @@ def export_inpaint_prep_preview_html(
 <style>
   body {{ margin:0; font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:#12141a; color:#e8ecf2; }}
   header {{ position:sticky; top:0; background:#161922ee; border-bottom:1px solid #2b3242; padding:10px 16px; display:flex; gap:10px; align-items:center; z-index:10; }}
-  .list {{ display:flex; flex-direction:column; gap:14px; padding:16px; max-width:1180px; margin:0 auto; }}
+  .list {{ display:flex; flex-direction:column; gap:14px; padding:14px; max-width:1480px; margin:0 auto; }}
   .row {{ background:#1b1f29; border:1px solid #2b3242; border-radius:10px; padding:10px; }}
   .meta {{ font-size:12px; color:#9aa5b5; margin-bottom:8px; }}
   .meta b {{ color:#e8ecf2; }}
-  .trio {{ display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; }}
+  .tag-red {{ background:#da3633; color:#fff; padding:1px 6px; border-radius:4px; font-size:11px; margin-left:6px; }}
+  .grid5 {{ display:grid; grid-template-columns:repeat(5, 1fr); gap:8px; }}
   .pane {{ background:#0b0d12; border-radius:6px; overflow:hidden; text-align:center; }}
-  .pane span {{ display:block; font-size:11px; color:#8b949e; padding:4px 0; }}
-  .pane img {{ width:100%; max-height:360px; object-fit:contain; }}
+  .pane span {{ display:block; font-size:11px; color:#8b949e; padding:4px 2px; }}
+  .pane img {{ width:100%; max-height:310px; object-fit:contain; }}
 </style>
 </head>
 <body>
 <header>
   <b>{safe_title}</b>
-  <span style="margin-left:auto;font-size:12px;color:#9aa5b5;">表示: {len(cards)} 枚（ComfyUI 推奨 denoise: 0.55〜0.68）</span>
+  <span style="margin-left:auto;font-size:12px;color:#9aa5b5;">表示: {len(cards)} 枚（Pass1 消去 denoise: 0.65〜0.75 / Pass2 付与 denoise: 0.58〜0.68）</span>
 </header>
 <main class="list" id="list"></main>
 <script>
@@ -469,11 +593,13 @@ for (const d of DATA) {{
   const el = document.createElement("div");
   el.className = "row";
   el.innerHTML = `
-    <div class="meta"><b>${{d.file_name}}</b> | ${{d.ori}} | ${{d.info}}</div>
-    <div class="trio">
+    <div class="meta"><b>${{d.file_name}}</b> | ${{d.ori}} | ${{d.info}}${{d.found_red ? '<span class="tag-red">反対側赤検出</span>' : ''}}</div>
+    <div class="grid5">
       <div class="pane"><span>1. 元画像</span><img src="${{d.orig}}" loading="lazy"/></div>
-      <div class="pane"><span>2. カラーヒント / スタンプ合成 (ComfyUI 入力)</span><img src="${{d.guided}}" loading="lazy"/></div>
-      <div class="pane"><span>3. Inpaint マスク</span><img src="${{d.mask}}" loading="lazy"/></div>
+      <div class="pane"><span>2. Pass1 反対側消去 (Telea)</span><img src="${{d.erase_guided}}" loading="lazy"/></div>
+      <div class="pane"><span>3. Pass1 消去マスク</span><img src="${{d.erase_mask}}" loading="lazy"/></div>
+      <div class="pane"><span>4. Pass2 正解側ヒント</span><img src="${{d.guided}}" loading="lazy"/></div>
+      <div class="pane"><span>5. Pass2 付与マスク</span><img src="${{d.mask}}" loading="lazy"/></div>
     </div>
   `;
   list.appendChild(el);
@@ -487,3 +613,4 @@ for (const d of DATA) {{
     out.write_text(html_doc, encoding="utf-8")
     print(f"🌐 三つ編み Inpaint ガイドプレビュー HTML を生成しました: {out} ({len(cards)} 枚)")
     return str(out)
+
