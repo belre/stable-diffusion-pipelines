@@ -35,6 +35,14 @@ from .audit import (
     run_dataset_audit,
     show_audit_suspects,
 )
+from .braid_comfy_batch import (
+    DEFAULT_CKPT_NAME,
+    DEFAULT_COMFY_URL,
+    DEFAULT_LORA_NAME,
+    check_comfy_server,
+    export_comfy_batch_comparison_html,
+    run_braid_comfy_batch,
+)
 from .braid_inpaint_prep import (
     export_inpaint_prep_preview_html,
     prepare_braid_inpaint_batch,
@@ -141,10 +149,13 @@ from .vlm_accessory_inspector import (
 __all__ = [
     "COCO_BODY_NAMES",
     "DEFAULT_ACCESSORY_THRESHOLDS",
+    "DEFAULT_CKPT_NAME",
+    "DEFAULT_COMFY_URL",
     "DEFAULT_DINOV2_REPO",
     "DEFAULT_GEMINI_MODEL",
     "DEFAULT_IGNORED_IDENTITY_TAGS",
     "DEFAULT_INSPECTION_RULES",
+    "DEFAULT_LORA_NAME",
     "DEFAULT_RIGHT_ORIENTATIONS",
     "DEFAULT_SCENE_FILTER_RULES",
     "DEFAULT_SCENE_ROUTING_CONFIG",
@@ -172,6 +183,7 @@ __all__ = [
     "build_distilled_feature_matrix",
     "build_yolo_armband_dataset",
     "build_yolo_left_braid_dataset",
+    "check_comfy_server",
     "classify_shoulder_zone",
     "combine_scene_features",
     "combine_scene_features_v2",
@@ -187,6 +199,7 @@ __all__ = [
     "export_armband_yolo_review_html",
     "export_bbox_labeling_html",
     "export_braid_bbox_labeling_html",
+    "export_comfy_batch_comparison_html",
     "export_inpaint_prep_preview_html",
     "export_left_braid_yolo_preview_html",
     "export_review_html",
@@ -220,6 +233,7 @@ __all__ = [
     "round_or_none",
     "run_accessory_audit",
     "run_armband_yolo_audit",
+    "run_braid_comfy_batch",
     "run_dataset_audit",
     "run_hybrid_accessory_audit",
     "run_taxonomy_inspection",
