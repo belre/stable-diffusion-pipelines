@@ -477,12 +477,12 @@ def _build_opposite_braid_erase_guide(
         fg_mask
         & (~skin_protect)
         & (~green_mask)
-        & ((h_ch <= 8) | (h_ch >= 169))
-        & (s_ch >= 100)
-        & (v_ch >= 35)
-        & (r_ch >= np.maximum(g_ch, 1.0) * 1.75)
-        & (redness >= 35.0)
-        & ((g_ch - b_ch) <= 26.0)
+        & ((h_ch <= 9) | (h_ch >= 168))
+        & (s_ch >= 85)
+        & (v_ch >= 30)
+        & (r_ch >= np.maximum(g_ch, 1.0) * 1.55)
+        & (redness >= 28.0)
+        & ((g_ch - b_ch) <= 28.0)
     ).astype(np.uint8) * 255
 
     # シード探索は顎〜鎖骨ライン（y0_seed 以降）に限定し、頬骨横の髪影誤検出を防ぐ
@@ -495,7 +495,7 @@ def _build_opposite_braid_erase_guide(
     )
 
     num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(red_bin, connectivity=8)
-    min_area = max(10, int(round((scale * 0.04) ** 2)))
+    min_area = max(6, int(round((scale * 0.028) ** 2)))
     max_area = int(round((scale * 0.85) ** 2))
 
     best_score = -1.0
@@ -514,22 +514,63 @@ def _build_opposite_braid_erase_guide(
             best_score = score
             best_label = lbl
 
-    if best_label <= 0:
+    seed_mask_local = None
+    best_cx_local = 0.0
+    best_cy_local = 0.0
+    if best_label > 0:
+        best_cx_local = float(centroids[best_label][0])
+        best_cy_local = float(centroids[best_label][1])
+        seed_mask_local = (labels == best_label).astype(np.uint8) * 255
+    else:
+        # フォールバック: 赤留め具が極小/暗色（遠景の side_right 等）でも、
+        # 顎〜鎖骨の高さに垂れ下がる細い髪色の前景半島があればそれをシードにする
+        hair_peninsula = (
+            fg_mask & (~skin_protect) & (~green_mask) & (dist_hair < 42.0)
+        ).astype(np.uint8) * 255
+        fb_y0 = max(0, int(round(ref_y + 0.90 * scale)) - y0_grow)
+        fb_y1 = min(hair_peninsula.shape[0], int(round(ref_y + 2.25 * scale)) - y0_grow)
+        if fb_y0 > 0:
+            hair_peninsula[:fb_y0, :] = 0
+        if fb_y1 < hair_peninsula.shape[0]:
+            hair_peninsula[fb_y1:, :] = 0
+        hair_peninsula = cv2.morphologyEx(
+            hair_peninsula, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        )
+        fb_n, fb_lbls, fb_stats, fb_cents = cv2.connectedComponentsWithStats(hair_peninsula, connectivity=8)
+        fb_min_area = max(30, int(round((scale * 0.12) ** 2)))
+        fb_best = -1
+        fb_best_score = -1.0
+        for lbl in range(1, fb_n):
+            area = int(fb_stats[lbl, cv2.CC_STAT_AREA])
+            bw = int(fb_stats[lbl, cv2.CC_STAT_WIDTH])
+            bh = int(fb_stats[lbl, cv2.CC_STAT_HEIGHT])
+            if area < fb_min_area or bw > int(round(scale * 0.85)) or bh < int(round(scale * 0.25)):
+                continue
+            cx_l, cy_l = float(fb_cents[lbl][0]), float(fb_cents[lbl][1])
+            ideal_x = ref_x + 0.55 * scale * outward
+            ideal_y = ref_y + 1.45 * scale
+            dist = math.hypot((x0 + cx_l) - ideal_x, (y0_grow + cy_l) - ideal_y)
+            sc_val = float(area) / (1.0 + dist / max(scale * 1.0, 1.0))
+            if sc_val > fb_best_score:
+                fb_best_score = sc_val
+                fb_best = lbl
+        if fb_best > 0:
+            best_cx_local = float(fb_cents[fb_best][0])
+            best_cy_local = float(fb_cents[fb_best][1])
+            seed_mask_local = (fb_lbls == fb_best).astype(np.uint8) * 255
+
+    if seed_mask_local is None:
         orig_rgb = Image.fromarray(cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB))
         return orig_rgb, Image.new("L", (img_w, img_h), 0), False
 
-    best_cx_local = float(centroids[best_label][0])
-    best_cy_local = float(centroids[best_label][1])
-    seed_mask_local = (labels == best_label).astype(np.uint8) * 255
-
-    # 5. 赤留め具シードから「前景かつ非肌・非緑服」の三つ編み本体＋毛先を連結成分で領域成長
+    # 5. シードから「前景かつ非肌・非緑服」の三つ編み本体＋毛先を連結成分で領域成長
     braid_cand = (fg_mask & (~skin_protect) & (~green_mask)).astype(np.uint8) * 255
     # 横・縦の暴走防止コリドー（留め具を中心に三つ編み幅＋毛先長さの範囲内）
     corridor = np.zeros_like(braid_cand)
     cx0 = max(0, int(round(best_cx_local - 0.55 * scale)))
     cx1 = min(braid_cand.shape[1], int(round(best_cx_local + 0.65 * scale)))
     cy0 = max(0, int(round(best_cy_local - 1.20 * scale)))
-    cy1 = min(braid_cand.shape[0], int(round(best_cy_local + 0.90 * scale)))
+    cy1 = min(braid_cand.shape[0], int(round(best_cy_local + 0.95 * scale)))
     corridor[cy0:cy1, cx0:cx1] = 255
     braid_cand = cv2.bitwise_and(braid_cand, corridor)
 
@@ -538,8 +579,9 @@ def _build_opposite_braid_erase_guide(
         seed_mask_local, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)), iterations=1
     )
     braid_cand = cv2.bitwise_or(braid_cand, seed_dil)
+    close_k = max(7, int(round(scale * 0.10)) | 1)
     braid_cand = cv2.morphologyEx(
-        braid_cand, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+        braid_cand, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (close_k, close_k))
     )
 
     n_cc, cc_labels = cv2.connectedComponents(braid_cand, connectivity=8)
@@ -550,8 +592,15 @@ def _build_opposite_braid_erase_guide(
     for cid in seed_cc_ids:
         grown_local[cc_labels == cid] = 255
 
+    # 6. 形状補間（中抜き・ギザギザを Convex Hull で滑らかに中埋めして Telea 滲みを防止）
+    ys_g, xs_g = np.where(grown_local > 0)
+    if len(xs_g) >= 3:
+        pts = np.stack([xs_g, ys_g], axis=1).astype(np.int32)
+        hull = cv2.convexHull(pts)
+        cv2.fillConvexPoly(grown_local, hull, 255)
+
     # 輪郭の黒線（エッジ）まで綺麗に消すため適度に膨張しつつ、肌（顎・頬）は絶対に侵食しない
-    dil_px = max(6, int(round(scale * 0.09)))
+    dil_px = max(7, int(round(scale * 0.11)))
     grown_local = cv2.dilate(
         grown_local,
         cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil_px * 2 + 1, dil_px * 2 + 1)),
