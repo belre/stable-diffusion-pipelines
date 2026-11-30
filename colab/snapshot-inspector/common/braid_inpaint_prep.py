@@ -28,70 +28,70 @@ from PIL import Image, ImageDraw, ImageFilter
 from .pose_variables import KP
 
 
-def _estimate_right_braid_anchor(
+def _estimate_braid_anchor(
     kps: np.ndarray,
     scores: np.ndarray,
     img_w: int,
     img_h: int,
     orientation: str = "",
+    side: str = "left",
     min_score: float = 0.25,
 ) -> dict | None:
     """
-    RTMPose キーポイントからキャラ自身の「右頬サイド三つ編み」の開始位置 (x_top, y_top) と
-    頭スケール S を推定する（目や顎先を踏まず、手前の右耳のすぐ前に配置）。
+    RTMPose キーポイントからキャラ自身の指定側（`side="left"` = 正面から見て画面右側 /
+    `side="right"` = 正面から見て画面左側）の三つ編み開始位置 (x_top, y_top) と頭スケール S を推定する。
     """
     if kps is None or len(kps) == 0:
         return None
     kp = kps[0]
     sc = scores[0]
 
-    re_ok = sc[KP["right_ear"]] >= min_score
-    rey_ok = sc[KP["right_eye"]] >= min_score
-    ley_ok = sc[KP["left_eye"]] >= min_score
+    use_left = str(side).strip().lower() == "left"
+    ear_idx = KP["left_ear"] if use_left else KP["right_ear"]
+    eye_idx = KP["left_eye"] if use_left else KP["right_eye"]
+    other_eye_idx = KP["right_eye"] if use_left else KP["left_eye"]
+
+    ear_ok = sc[ear_idx] >= min_score
+    eye_ok = sc[eye_idx] >= min_score
+    other_eye_ok = sc[other_eye_idx] >= min_score
     nose_ok = sc[KP["nose"]] >= min_score
 
-    re = kp[KP["right_ear"]]
-    rey = kp[KP["right_eye"]]
-    ley = kp[KP["left_eye"]]
+    ear = kp[ear_idx]
+    eye = kp[eye_idx]
+    other_eye = kp[other_eye_idx]
     nose = kp[KP["nose"]]
 
     # 頭スケール S（おおよそ目〜耳距離）を推定
     scale = None
-    if re_ok and rey_ok:
-        scale = float(math.hypot(re[0] - rey[0], re[1] - rey[1]))
-    elif rey_ok and ley_ok:
-        scale = float(math.hypot(rey[0] - ley[0], rey[1] - ley[1]) * 0.95)
-    elif rey_ok and nose_ok:
-        scale = float(math.hypot(rey[0] - nose[0], rey[1] - nose[1]) * 1.15)
-    elif re_ok and nose_ok:
-        scale = float(math.hypot(re[0] - nose[0], re[1] - nose[1]) * 0.72)
+    if ear_ok and eye_ok:
+        scale = float(math.hypot(ear[0] - eye[0], ear[1] - eye[1]))
+    elif eye_ok and other_eye_ok:
+        scale = float(math.hypot(eye[0] - other_eye[0], eye[1] - other_eye[1]) * 0.95)
+    elif eye_ok and nose_ok:
+        scale = float(math.hypot(eye[0] - nose[0], eye[1] - nose[1]) * 1.15)
+    elif ear_ok and nose_ok:
+        scale = float(math.hypot(ear[0] - nose[0], ear[1] - nose[1]) * 0.72)
 
     if scale is None or scale < 12.0:
         return None
 
-    # 開始座標 (x_top, y_top): 右耳のすぐ前〜こめかみ下
     ori = str(orientation or "").lower()
-    if re_ok and rey_ok:
-        if "side_right" in ori:
-            # 横顔右向き: 手前の右耳のすぐ前（耳寄り 78%）
-            x_top = float(0.78 * re[0] + 0.22 * rey[0])
-            y_top = float(re[1] + 0.08 * scale)
-        else:
-            # 斜め右・右振り返り: 右耳と右目の間（耳寄り 72%）
-            x_top = float(0.72 * re[0] + 0.28 * rey[0])
-            y_top = float(re[1] + 0.06 * scale)
-    elif re_ok:
-        # 右耳のみ見えている場合: 耳からわずかに顔側（画面右）へ
-        x_top = float(re[0] + 0.22 * scale)
-        y_top = float(re[1] + 0.08 * scale)
-    elif rey_ok:
-        # 右目のみ見えている場合: 画面左（耳側）へオフセット
-        x_top = float(rey[0] - 0.75 * scale)
-        y_top = float(rey[1] + 0.15 * scale)
+    # 画面方向サイン: side="left"(画面右側) は耳が目の右(+1)、side="right"(画面左側) は耳が目の左(-1)
+    outward_sign = 1.0 if use_left else -1.0
+
+    if ear_ok and eye_ok:
+        w_ear = 0.78 if "side_" in ori else 0.72
+        x_top = float(w_ear * ear[0] + (1.0 - w_ear) * eye[0])
+        y_top = float(ear[1] + 0.06 * scale)
+    elif ear_ok:
+        x_top = float(ear[0] - 0.22 * scale * outward_sign)
+        y_top = float(ear[1] + 0.08 * scale)
+    elif eye_ok:
+        x_top = float(eye[0] + 0.75 * scale * outward_sign)
+        y_top = float(eye[1] + 0.15 * scale)
     else:
         return None
 
-    # 画面範囲内に軽くクランプ
     x_top = max(8.0, min(img_w - 8.0, x_top))
     y_top = max(8.0, min(img_h - 16.0, y_top))
 
@@ -99,8 +99,9 @@ def _estimate_right_braid_anchor(
         "x_top": x_top,
         "y_top": y_top,
         "scale": scale,
-        "re_ok": bool(re_ok),
-        "rey_ok": bool(rey_ok),
+        "side": "left" if use_left else "right",
+        "ear_ok": bool(ear_ok),
+        "eye_ok": bool(eye_ok),
     }
 
 
@@ -131,6 +132,7 @@ def _draw_procedural_braid_hint(
     scale: float,
     hair_rgb: tuple[int, int, int],
     orientation: str = "",
+    side: str = "left",
     length_mult: float = 1.65,
     width_mult: float = 0.26,
     curve_x_mult: float = 0.12,
@@ -145,9 +147,11 @@ def _draw_procedural_braid_hint(
     braid_len = max(24.0, scale * length_mult)
     braid_w = max(6.0, scale * width_mult)
 
-    # 自然な垂れ下がりカーブ（横顔ではわずかに前方へ、斜めではわずかに内側へ）
+    # 自然な垂れ下がりカーブ（side="left" 画面右側はわずかに左内側へ、side="right" 画面左側はわずかに右内側へ）
     ori = str(orientation or "").lower()
-    curve_dir = 1.0 if "side_right" in ori else 0.7
+    use_left = str(side).strip().lower() == "left"
+    mag = 1.0 if "side_" in ori else 0.7
+    curve_dir = -mag if use_left else mag
 
     overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     odraw = ImageDraw.Draw(overlay)
@@ -281,6 +285,7 @@ def prepare_braid_inpaint_batch(
     items_df: pd.DataFrame,
     wholebody,
     output_dir: str,
+    side: str = "left",
     stamp_png_path: str | None = None,
     length_mult: float = 1.65,
     width_mult: float = 0.26,
@@ -289,7 +294,8 @@ def prepare_braid_inpaint_batch(
     max_items: int | None = None,
 ) -> pd.DataFrame:
     """
-    `fix_braid_only` 等の対象画像群に対し、右頬サイド三つ編みのカラーヒント（または透過スタンプ）を
+    `fix_braid_only` 等の対象画像群に対し、指定側（`side="left"` = キャラ左頬・画面右側 /
+    `side="right"` = キャラ右頬・画面左側）の三つ編みカラーヒント（または透過スタンプ）を
     自動配置した `guided/<name>.png` と `masks/<name>_mask.png` を一括生成する。
     """
     out_root = Path(output_dir)
@@ -322,7 +328,7 @@ def prepare_braid_inpaint_batch(
             continue
         img_h, img_w = img_bgr.shape[:2]
         kps, scores = wholebody(img_bgr)
-        anchor = _estimate_right_braid_anchor(kps, scores, img_w=img_w, img_h=img_h, orientation=ori)
+        anchor = _estimate_braid_anchor(kps, scores, img_w=img_w, img_h=img_h, orientation=ori, side=side)
 
         if anchor is None:
             rows.append(
@@ -364,6 +370,7 @@ def prepare_braid_inpaint_batch(
                 scale=anchor["scale"],
                 hair_rgb=hair_rgb,
                 orientation=ori,
+                side=side,
                 length_mult=length_mult,
                 width_mult=width_mult,
                 mask_dilate_mult=mask_dilate_mult,
