@@ -88,14 +88,15 @@ def select_armband_bbox_candidates(
 def export_bbox_labeling_html(
     items_df: pd.DataFrame,
     output_html: str,
-    title: str = "Armband BBox Annotator (YOLO)",
+    title: str = "Armband 2-Class BBox Annotator (Left=OK / Right=NG)",
     existing_json_path: str | None = None,
     max_side: int = 960,
     jpeg_quality: int = 85,
 ) -> str:
     """
-    ブラウザだけで腕飾りの矩形アノテーション（ドラッグで箱描画、キーボード操作、
-    localStorage 自動保存、`armband_bboxes.json` 書き出し）ができる自己完結型 HTML を生成する。
+    ブラウザだけで腕飾りの 2 クラス矩形アノテーション
+    （0: armband_left [緑・左腕 OK] / 1: armband_right [赤・右腕 NG]）ができる自己完結型 HTML を生成する。
+    既存の 1 クラス `armband_bboxes.json` もそのまま読み込み、右クリックまたは F キーで左右を反転できる。
     """
     existing_map: dict[str, dict] = {}
     if existing_json_path and Path(existing_json_path).is_file():
@@ -115,6 +116,17 @@ def export_bbox_labeling_html(
         b64, ow, oh = _encode_image_jpeg_b64(fpath, max_side=max_side, quality=jpeg_quality)
         fname = str(r.file_name)
         prev = existing_map.get(fname, {})
+        prev_boxes = []
+        for b in prev.get("boxes", []):
+            prev_boxes.append(
+                {
+                    "cls": int(b.get("cls", 0)),
+                    "xc": float(b["xc"]),
+                    "yc": float(b["yc"]),
+                    "w": float(b["w"]),
+                    "h": float(b["h"]),
+                }
+            )
         records.append(
             {
                 "id": idx,
@@ -124,7 +136,7 @@ def export_bbox_labeling_html(
                 "arm_status": str(getattr(r, "armband_status", "")),
                 "orig_w": ow,
                 "orig_h": oh,
-                "boxes": prev.get("boxes", []),
+                "boxes": prev_boxes,
                 "verified": bool(prev.get("verified", False)),
                 "img": "data:image/jpeg;base64," + b64,
             }
@@ -141,26 +153,30 @@ def export_bbox_labeling_html(
   :root {{ --bg:#12141a; --panel:#1b1f29; --fg:#e8ecf2; --muted:#9aa5b5; --ok:#4cd97b; --ng:#ff6b6b; --accent:#388bfd; --border:#2b3242; }}
   * {{ box-sizing:border-box; }}
   body {{ margin:0; font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:var(--bg); color:var(--fg); height:100vh; display:flex; flex-direction:column; overflow:hidden; }}
-  header {{ background:#161922; border-bottom:1px solid var(--border); padding:8px 14px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; }}
-  header h1 {{ font-size:15px; margin:0 8px 0 0; }}
-  button {{ background:#0f1117; color:var(--fg); border:1px solid var(--border); border-radius:6px; padding:5px 10px; font-size:12.5px; cursor:pointer; font-weight:600; }}
+  header {{ background:#161922; border-bottom:1px solid var(--border); padding:8px 14px; display:flex; flex-wrap:wrap; gap:7px; align-items:center; }}
+  header h1 {{ font-size:14.5px; margin:0 6px 0 0; }}
+  button {{ background:#0f1117; color:var(--fg); border:1px solid var(--border); border-radius:6px; padding:5px 9px; font-size:12px; cursor:pointer; font-weight:600; }}
   button:hover {{ border-color:#58a6ff; }}
   button.primary {{ background:#1f6feb; border-color:#388bfd; color:#fff; }}
+  button.cls0-on {{ background:#238636; border-color:#4cd97b; color:#fff; box-shadow:0 0 0 2px #4cd97b55; }}
+  button.cls1-on {{ background:#da3633; border-color:#ff6b6b; color:#fff; box-shadow:0 0 0 2px #ff6b6b55; }}
   button.ok {{ background:#238636; border-color:#2ea043; color:#fff; }}
-  button.warn {{ background:#da3633; border-color:#f85149; color:#fff; }}
+  button.warn {{ background:#8b2635; border-color:#f85149; color:#fff; }}
   .stats {{ margin-left:auto; font-size:12px; color:var(--muted); }}
   .main {{ flex:1; display:flex; min-height:0; }}
-  .sidebar {{ width:260px; border-right:1px solid var(--border); background:var(--panel); overflow-y:auto; padding:8px; display:flex; flex-direction:column; gap:4px; }}
+  .sidebar {{ width:275px; border-right:1px solid var(--border); background:var(--panel); overflow-y:auto; padding:8px; display:flex; flex-direction:column; gap:4px; }}
   .item {{ padding:6px 8px; border-radius:6px; font-size:11.5px; cursor:pointer; border:1px solid transparent; display:flex; justify-content:space-between; gap:6px; align-items:center; }}
   .item:hover {{ background:#242a38; }}
   .item.active {{ background:#1f3352; border-color:var(--accent); }}
   .item.done {{ color:#a7f3d0; }}
   .pill {{ font-size:10px; padding:1px 6px; border-radius:99px; background:#2b3242; color:var(--fg); flex-shrink:0; }}
-  .pill.has {{ background:#238636; color:#fff; }}
+  .pill.left {{ background:#238636; color:#fff; }}
+  .pill.right {{ background:#da3633; color:#fff; }}
+  .pill.both {{ background:#d29922; color:#111; }}
   .pill.zero {{ background:#6e40c9; color:#fff; }}
   .workspace {{ flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:12px; min-width:0; position:relative; }}
-  .canvas-wrap {{ position:relative; max-width:100%; max-height:calc(100vh - 150px); display:flex; align-items:center; justify-content:center; }}
-  canvas {{ max-width:100%; max-height:calc(100vh - 150px); cursor:crosshair; border:1px solid var(--border); border-radius:6px; background:#090b10; }}
+  .canvas-wrap {{ position:relative; max-width:100%; max-height:calc(100vh - 155px); display:flex; align-items:center; justify-content:center; }}
+  canvas {{ max-width:100%; max-height:calc(100vh - 155px); cursor:crosshair; border:1px solid var(--border); border-radius:6px; background:#090b10; }}
   .info-bar {{ margin-top:8px; font-size:12px; color:var(--muted); text-align:center; }}
   .help {{ font-size:11px; color:#8b949e; margin-top:4px; }}
 </style>
@@ -168,11 +184,14 @@ def export_bbox_labeling_html(
 <body>
 <header>
   <h1>{safe_title}</h1>
-  <button id="prevBtn">← 前へ (A)</button>
-  <button id="nextBtn">次へ (D / Space) →</button>
-  <button class="ok" id="markZeroBtn">0 個確定 / 腕飾りなし (0)</button>
+  <button id="cls0Btn" class="cls0-on">1: 左腕 OK (緑)</button>
+  <button id="cls1Btn">2: 右腕 NG (赤)</button>
+  <button id="flipBtn">箱の左右反転 (F / 右クリック)</button>
+  <button id="prevBtn">← 前 (A)</button>
+  <button id="nextBtn">次 (D/Space) →</button>
+  <button class="ok" id="markZeroBtn">0 個確定 (0)</button>
   <button id="undoBtn">1 箱戻す (Z)</button>
-  <button class="warn" id="clearBtn">この画像の箱を全消去 (C)</button>
+  <button class="warn" id="clearBtn">全消去 (C)</button>
   <button class="primary" id="dlBtn">📥 armband_bboxes.json を保存</button>
   <span class="stats" id="st"></span>
 </header>
@@ -181,14 +200,13 @@ def export_bbox_labeling_html(
   <section class="workspace">
     <div class="canvas-wrap"><canvas id="cv"></canvas></div>
     <div class="info-bar" id="infoBar"></div>
-    <div class="help">操作: 腕飾り（左右問わず見えている腕飾りすべて）をマウスドラッグで囲む / 腕飾りが無い画像は「0 個確定 (0)」または Space で確定して次へ</div>
+    <div class="help">操作: [1] 左腕OK(緑) / [2] 右腕NG(赤) を選んでドラッグ描画 | 既存箱を右クリック or [F] で左右反転 | 腕飾り無しは [0]</div>
   </section>
 </div>
 <script>
-const STORAGE_KEY = "armband_bbox_annotator_v1";
+const STORAGE_KEY = "armband_bbox_annotator_v2";
 const DATA = {data_json};
 
-// localStorage 復元
 try {{
   const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{{}}");
   for (const d of DATA) {{
@@ -200,6 +218,7 @@ try {{
 }} catch (e) {{}}
 
 let cur = 0;
+let activeCls = 0;  // 0: armband_left (OK), 1: armband_right (NG)
 let imgObj = new Image();
 let dragging = false;
 let sx = 0, sy = 0, cx = 0, cy = 0;
@@ -209,6 +228,14 @@ const ctx = cv.getContext("2d");
 const sidebar = document.getElementById("sidebar");
 const infoBar = document.getElementById("infoBar");
 const st = document.getElementById("st");
+const cls0Btn = document.getElementById("cls0Btn");
+const cls1Btn = document.getElementById("cls1Btn");
+
+function setActiveCls(c) {{
+  activeCls = c;
+  cls0Btn.className = c === 0 ? "cls0-on" : "";
+  cls1Btn.className = c === 1 ? "cls1-on" : "";
+}}
 
 function persist() {{
   try {{
@@ -223,12 +250,15 @@ function persist() {{
 }}
 
 function updateStats() {{
-  let ver = 0, boxImgs = 0, totalBoxes = 0;
+  let ver = 0, lBoxes = 0, rBoxes = 0;
   for (const d of DATA) {{
     if (d.verified) ver++;
-    if (d.boxes.length > 0) {{ boxImgs++; totalBoxes += d.boxes.length; }}
+    for (const b of d.boxes) {{
+      if ((b.cls || 0) === 0) lBoxes++;
+      else rBoxes++;
+    }}
   }}
-  st.textContent = `確定済: ${{ver}} / ${{DATA.length}} 枚 | 腕飾りあり: ${{boxImgs}} 枚 (計 ${{totalBoxes}} 箱)`;
+  st.textContent = `確定済: ${{ver}}/${{DATA.length}} 枚 | 左腕(緑): ${{lBoxes}}箱 / 右腕(赤): ${{rBoxes}}箱`;
 }}
 
 function renderSidebar() {{
@@ -236,8 +266,13 @@ function renderSidebar() {{
   DATA.forEach((d, i) => {{
     const el = document.createElement("div");
     el.className = `item ${{i === cur ? "active" : ""}} ${{d.verified ? "done" : ""}}`;
-    const pillCls = d.boxes.length > 0 ? "has" : (d.verified ? "zero" : "");
-    const pillTxt = d.boxes.length > 0 ? `${{d.boxes.length}}箱` : (d.verified ? "0個" : "未");
+    const lc = d.boxes.filter(b => (b.cls || 0) === 0).length;
+    const rc = d.boxes.filter(b => (b.cls || 0) === 1).length;
+    let pillCls = "", pillTxt = "未";
+    if (lc > 0 && rc > 0) {{ pillCls = "both"; pillTxt = `L${{lc}} R${{rc}}`; }}
+    else if (lc > 0) {{ pillCls = "left"; pillTxt = `L${{lc}}`; }}
+    else if (rc > 0) {{ pillCls = "right"; pillTxt = `R${{rc}}`; }}
+    else if (d.verified) {{ pillCls = "zero"; pillTxt = "0個"; }}
     el.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${{i+1}}. ${{d.file_name.slice(-24)}}</span><span class="pill ${{pillCls}}">${{pillTxt}}</span>`;
     el.onclick = () => loadIndex(i);
     sidebar.appendChild(el);
@@ -252,24 +287,29 @@ function draw() {{
   cv.height = imgObj.naturalHeight;
   ctx.drawImage(imgObj, 0, 0);
   const d = DATA[cur];
-  ctx.lineWidth = Math.max(2, Math.round(cv.width / 260));
+  const lw = Math.max(2, Math.round(cv.width / 240));
+  ctx.lineWidth = lw;
+  ctx.font = `bold ${{Math.max(13, Math.round(cv.width / 42))}}px sans-serif`;
   for (const b of d.boxes) {{
+    const isRight = (b.cls || 0) === 1;
     const x = (b.xc - b.w / 2) * cv.width;
     const y = (b.yc - b.h / 2) * cv.height;
     const w = b.w * cv.width;
     const h = b.h * cv.height;
-    ctx.strokeStyle = "#4cd97b";
+    ctx.strokeStyle = isRight ? "#ff6b6b" : "#4cd97b";
     ctx.strokeRect(x, y, w, h);
-    ctx.fillStyle = "rgba(76, 217, 123, 0.16)";
+    ctx.fillStyle = isRight ? "rgba(255, 107, 107, 0.18)" : "rgba(76, 217, 123, 0.16)";
     ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = isRight ? "#ff6b6b" : "#4cd97b";
+    ctx.fillText(isRight ? "R (NG)" : "L (OK)", x + 3, Math.max(16, y - 4));
   }}
   if (dragging) {{
     const x = Math.min(sx, cx), y = Math.min(sy, cy);
     const w = Math.abs(cx - sx), h = Math.abs(cy - sy);
-    ctx.strokeStyle = "#f2cc60";
+    ctx.strokeStyle = activeCls === 1 ? "#ff6b6b" : "#4cd97b";
     ctx.strokeRect(x, y, w, h);
   }}
-  infoBar.textContent = `[${{cur+1}}/${{DATA.length}}] ${{d.file_name}} | 向き: ${{d.ori}} | 既存ラベル: ${{d.arm_status || "-"}} | 現在の箱: ${{d.boxes.length}} 個 | 状態: ${{d.verified ? "確定済" : "未確定"}}`;
+  infoBar.textContent = `[${{cur+1}}/${{DATA.length}}] ${{d.file_name}} | 向き: ${{d.ori}} | 既存ラベル: ${{d.arm_status || "-"}} | 描画モード: ${{activeCls === 0 ? "左腕 OK (緑)" : "右腕 NG (赤)"}}`;
 }}
 
 function loadIndex(i) {{
@@ -287,6 +327,23 @@ function getCanvasCoords(e) {{
     (e.clientY - rect.top) * (cv.height / rect.height),
   ];
 }}
+
+cv.oncontextmenu = (e) => {{
+  e.preventDefault();
+  const [px, py] = getCanvasCoords(e);
+  const d = DATA[cur];
+  for (let i = d.boxes.length - 1; i >= 0; i--) {{
+    const b = d.boxes[i];
+    const x0 = (b.xc - b.w / 2) * cv.width;
+    const y0 = (b.yc - b.h / 2) * cv.height;
+    if (px >= x0 && px <= x0 + b.w * cv.width && py >= y0 && py <= y0 + b.h * cv.height) {{
+      b.cls = (b.cls || 0) === 0 ? 1 : 0;
+      d.verified = true;
+      persist(); draw(); renderSidebar(); updateStats();
+      return;
+    }}
+  }}
+}};
 
 cv.onmousedown = (e) => {{
   if (e.button !== 0) return;
@@ -308,7 +365,7 @@ cv.onmouseup = (e) => {{
   if (w >= 6 && h >= 6) {{
     const d = DATA[cur];
     d.boxes.push({{
-      cls: 0,
+      cls: activeCls,
       xc: (x0 + w / 2) / cv.width,
       yc: (y0 + h / 2) / cv.height,
       w: w / cv.width,
@@ -322,6 +379,15 @@ cv.onmouseup = (e) => {{
   draw();
 }};
 
+function flipLastBox() {{
+  const d = DATA[cur];
+  if (d.boxes.length === 0) return;
+  const last = d.boxes[d.boxes.length - 1];
+  last.cls = (last.cls || 0) === 0 ? 1 : 0;
+  d.verified = true;
+  persist(); draw(); renderSidebar(); updateStats();
+}}
+
 function markZeroAndNext() {{
   DATA[cur].boxes = [];
   DATA[cur].verified = true;
@@ -331,6 +397,9 @@ function markZeroAndNext() {{
   else {{ draw(); renderSidebar(); }}
 }}
 
+cls0Btn.onclick = () => {{ setActiveCls(0); draw(); }};
+cls1Btn.onclick = () => {{ setActiveCls(1); draw(); }};
+document.getElementById("flipBtn").onclick = flipLastBox;
 document.getElementById("prevBtn").onclick = () => loadIndex(cur - 1);
 document.getElementById("nextBtn").onclick = () => {{
   DATA[cur].verified = true;
@@ -349,7 +418,7 @@ document.getElementById("clearBtn").onclick = () => {{
 }};
 document.getElementById("dlBtn").onclick = () => {{
   const payload = {{
-    class_names: ["armband"],
+    class_names: ["armband_left", "armband_right"],
     items: DATA.filter(d => d.verified || d.boxes.length > 0).map(d => ({{
       file_name: d.file_name,
       file_path: d.file_path,
@@ -367,7 +436,10 @@ document.getElementById("dlBtn").onclick = () => {{
 }};
 
 window.addEventListener("keydown", (e) => {{
-  if (e.key === "ArrowLeft" || e.key.toLowerCase() === "a") loadIndex(cur - 1);
+  if (e.key === "1") {{ setActiveCls(0); draw(); }}
+  else if (e.key === "2") {{ setActiveCls(1); draw(); }}
+  else if (e.key.toLowerCase() === "f") flipLastBox();
+  else if (e.key === "ArrowLeft" || e.key.toLowerCase() === "a") loadIndex(cur - 1);
   else if (e.key === "ArrowRight" || e.key.toLowerCase() === "d" || e.key === " ") {{
     e.preventDefault();
     DATA[cur].verified = true;
@@ -388,7 +460,7 @@ if (DATA.length > 0) loadIndex(0);
     out = Path(output_html)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(html_doc, encoding="utf-8")
-    print(f"🖍️ 腕飾り BBox アノテーション HTML を生成しました: {out} ({len(records)} 枚)")
+    print(f"🖍️ 腕飾り 2 クラス BBox アノテーション HTML を生成しました: {out} ({len(records)} 枚)")
     return str(out)
 
 
@@ -399,8 +471,8 @@ def build_yolo_armband_dataset(
     random_state: int = 42,
 ) -> tuple[str, dict]:
     """
-    `armband_bboxes.json` から Ultralytics YOLO 形式の学習データセット
-    (`images/{train,val}`, `labels/{train,val}`, `data.yaml`) を生成する。
+    `armband_bboxes.json` から Ultralytics YOLO 形式の 2 クラス学習データセット
+    (`0: armband_left`, `1: armband_right`) を生成する。
     """
     payload = json.loads(Path(bbox_json_path).read_text(encoding="utf-8"))
     items = [it for it in payload.get("items", []) if Path(str(it.get("file_path", ""))).is_file()]
@@ -413,7 +485,6 @@ def build_yolo_armband_dataset(
         (root / "images" / split).mkdir(parents=True, exist_ok=True)
         (root / "labels" / split).mkdir(parents=True, exist_ok=True)
 
-    # 正例 (箱あり) と負例 (箱なし) を均等に train/val 分割
     rng = random.Random(random_state)
     pos_items = [it for it in items if len(it.get("boxes", [])) > 0]
     neg_items = [it for it in items if len(it.get("boxes", [])) == 0]
@@ -425,8 +496,8 @@ def build_yolo_armband_dataset(
     val_set = pos_items[:n_val_pos] + neg_items[:n_val_neg]
     train_set = pos_items[n_val_pos:] + neg_items[n_val_neg:]
 
-    def _write_split(split_items: list[dict], split_name: str) -> int:
-        box_cnt = 0
+    def _write_split(split_items: list[dict], split_name: str) -> tuple[int, int]:
+        l_cnt, r_cnt = 0, 0
         for idx, it in enumerate(split_items):
             src = Path(it["file_path"])
             stem = f"{idx:04d}_{src.stem}"
@@ -435,17 +506,21 @@ def build_yolo_armband_dataset(
             shutil.copy2(src, dst_img)
             lines = []
             for b in it.get("boxes", []):
+                cls_id = 1 if int(b.get("cls", 0)) == 1 else 0
                 xc = min(1.0, max(0.0, float(b["xc"])))
                 yc = min(1.0, max(0.0, float(b["yc"])))
                 w = min(1.0, max(0.001, float(b["w"])))
                 h = min(1.0, max(0.001, float(b["h"])))
-                lines.append(f"0 {xc:.6f} {yc:.6f} {w:.6f} {h:.6f}")
-                box_cnt += 1
+                lines.append(f"{cls_id} {xc:.6f} {yc:.6f} {w:.6f} {h:.6f}")
+                if cls_id == 0:
+                    l_cnt += 1
+                else:
+                    r_cnt += 1
             dst_lbl.write_text("\n".join(lines), encoding="utf-8")
-        return box_cnt
+        return l_cnt, r_cnt
 
-    tr_boxes = _write_split(train_set, "train")
-    va_boxes = _write_split(val_set, "val")
+    tr_l, tr_r = _write_split(train_set, "train")
+    va_l, va_r = _write_split(val_set, "val")
 
     yaml_path = root / "data.yaml"
     yaml_text = (
@@ -453,35 +528,39 @@ def build_yolo_armband_dataset(
         f"train: images/train\n"
         f"val: images/val\n"
         f"names:\n"
-        f"  0: armband\n"
+        f"  0: armband_left\n"
+        f"  1: armband_right\n"
     )
     yaml_path.write_text(yaml_text, encoding="utf-8")
     stats = {
         "total_images": len(items),
         "train_images": len(train_set),
         "val_images": len(val_set),
-        "train_boxes": tr_boxes,
-        "val_boxes": va_boxes,
+        "train_left_boxes": tr_l,
+        "train_right_boxes": tr_r,
+        "val_left_boxes": va_l,
+        "val_right_boxes": va_r,
         "pos_images": len(pos_items),
         "neg_images": len(neg_items),
     }
-    print(f"✅ YOLO データセット構築完了: {yaml_path} | {stats}")
+    print(f"✅ YOLO 2 クラスデータセット構築完了: {yaml_path} | {stats}")
     return str(yaml_path), stats
 
 
 def train_armband_yolo(
     data_yaml_path: str,
     project_dir: str,
-    run_name: str = "armband_yolo11n",
+    run_name: str = "armband_yolo11n_2cls",
     base_model: str = DEFAULT_YOLO_BASE_MODEL,
     epochs: int = 80,
     imgsz: int = 640,
     batch: int = 16,
+    fliplr: float = 0.0,
     device: str | int = 0,
 ) -> str:
     """
-    Ultralytics YOLO (`yolo11n.pt` 等) で腕飾り検出器を学習し、best.pt のパスを返す。
-    ※左右反転 augmentation (`fliplr=0.5`) は 1 クラス `armband` 検出の汎化向上に有効。
+    Ultralytics YOLO (`yolo11n.pt` 等) で 2 クラス腕飾り検出器 (left/right) を学習する。
+    ※左右を区別するため、デフォルト `fliplr=0.0`（水平反転 OFF）。
     """
     try:
         from ultralytics import YOLO
@@ -499,7 +578,7 @@ def train_armband_yolo(
         name=run_name,
         exist_ok=True,
         patience=25,
-        fliplr=0.5,
+        fliplr=float(fliplr),
         hsv_h=0.015,
         hsv_s=0.35,
         hsv_v=0.35,
@@ -519,9 +598,7 @@ def _assign_arm_side(
     arm_midpoints: dict[str, tuple[float, float]] | None = None,
 ) -> str:
     """
-    検出された腕飾り bbox をキャラ自身の left / right 腕に割り当てる。
-    1) RTMPose の左右上腕中点が両方取れていれば距離が近い側を採用
-    2) 取れない場合は向き (orientation) と画像左右位置の幾何ルールでフォールバック
+    1 クラス互換用の左右割り当てフォールバック（2 クラスモデルでは YOLO のクラス出力を直接使用）。
     """
     x1, y1, x2, y2 = box_xyxy
     cx = 0.5 * (x1 + x2)
@@ -539,9 +616,7 @@ def _assign_arm_side(
     if "looking_back" in ori or ori == "back":
         return "left" if is_screen_left else "right"
     if ori == "side_right":
-        # 横向き右は手前が右腕、画面右端奥に突き出る場合のみ左腕の可能性
         return "right" if is_screen_left else "left"
-    # front / three_quarter_right: 画面右側がキャラ左腕
     return "right" if is_screen_left else "left"
 
 
@@ -552,7 +627,6 @@ def _get_arm_midpoints_from_pose(wholebody, img_bgr: np.ndarray, min_score: floa
         kps, scores = wholebody(img_bgr)
         if kps is None or len(kps) == 0:
             return {}
-        # 最も大きい人物 1 人を採用
         kp = kps[0]
         sc = scores[0]
         out: dict[str, tuple[float, float]] = {}
@@ -579,8 +653,9 @@ def run_armband_yolo_audit(
     device: str | int = 0,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
-    学習済み腕飾り YOLO で対象画像群を推論し、検出 bbox をキャラ左右腕に割り当てて
-    `armband_yolo_ok` / `armband_yolo_status` (`ok` / `hidden` / `ng`) を判定する。
+    学習済み腕飾り YOLO で対象画像群を推論する。
+    - 2 クラスモデル (`armband_left` / `armband_right`): YOLO のクラス予測をそのまま左右に採用（RTMPose 不要）
+    - 旧 1 クラスモデル (`armband`): RTMPose / 向きルールで左右割り当て
     """
     try:
         from ultralytics import YOLO
@@ -590,6 +665,10 @@ def run_armband_yolo_audit(
     import cv2
 
     model = YOLO(str(weights_path))
+    model_names = getattr(model, "names", {}) or {}
+    is_two_class = len(model_names) >= 2
+    print(f"Loaded YOLO weights: {weights_path} | classes={model_names} (2-class={is_two_class})")
+
     ori_col = "orientation" if "orientation" in items_df.columns else "label_orientation"
     rows = []
 
@@ -600,7 +679,7 @@ def run_armband_yolo_audit(
             img_w, img_h = im.size
 
         arm_mids = {}
-        if wholebody is not None:
+        if (not is_two_class) and (wholebody is not None):
             buf = np.fromfile(fpath, dtype=np.uint8)
             img_bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
             if img_bgr is not None:
@@ -614,14 +693,17 @@ def run_armband_yolo_audit(
             for b in preds[0].boxes:
                 xyxy = tuple(float(v) for v in b.xyxy[0].tolist())
                 score = float(b.conf[0].item())
-                side = _assign_arm_side(xyxy, img_w=img_w, orientation=ori, arm_midpoints=arm_mids)
+                cls_id = int(b.cls[0].item())
+                if is_two_class:
+                    side = "right" if cls_id == 1 else "left"
+                else:
+                    side = _assign_arm_side(xyxy, img_w=img_w, orientation=ori, arm_midpoints=arm_mids)
                 boxes_out.append({"xyxy": xyxy, "conf": round(score, 4), "side": side})
                 if side == "left":
                     left_conf = max(left_conf, score)
                 else:
                     right_conf = max(right_conf, score)
 
-        # 判定: 右腕に検出あり -> ng / 左腕に検出あり -> ok / 検出なし -> side_right は hidden, それ以外は ng
         if right_conf >= conf:
             status = "ng"
             reason = "wrong_right_armband"
