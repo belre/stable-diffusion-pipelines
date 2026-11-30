@@ -861,3 +861,126 @@ stF.onchange = render; oriF.onchange = render; render();
     out.write_text(html_doc, encoding="utf-8")
     print(f"🌐 腕飾り YOLO 検出レビュー HTML を生成しました: {out} ({len(cards)} 枚)")
     return str(out)
+
+
+def run_hybrid_accessory_audit(
+    items_df: pd.DataFrame,
+    dinov2_embedder,
+    distilled_bundle: dict,
+    yolo_weights_path: str,
+    dino_cache_npz_path: str,
+    wholebody=None,
+    yolo_imgsz: int = 640,
+    yolo_conf: float = 0.25,
+    braid_threshold: float = 0.50,
+    device: str | int = 0,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    最強ハイブリッド統合推論:
+      - 髪飾り (`braid_ok`): 3 スケール DINOv2 蒸留モデル (`p_braid_ok >= braid_threshold`)
+      - 腕飾り (`armband_status`): 1 クラス YOLO + RTMPose 左右割り当て (`ok` / `hidden` / `ng`)
+    両方を統合し、5 バケット (`both_ok` / `hidden_arm_ok` / `fix_braid_only` / `fix_armband_only` / `both_ng`)
+    と HTML レビュー互換の DataFrame を返す。
+    """
+    from .distilled_accessory_classifier import (
+        extract_or_load_multiscale_dino_features,
+        predict_distilled_accessory_batch,
+    )
+
+    feat_pack = extract_or_load_multiscale_dino_features(
+        items_df=items_df,
+        dinov2_embedder=dinov2_embedder,
+        cache_npz_path=dino_cache_npz_path,
+        progress_every=100,
+    )
+    dino_df, _ = predict_distilled_accessory_batch(
+        items_df=items_df,
+        feat_pack=feat_pack,
+        bundle=distilled_bundle,
+        require_pouch=False,
+    )
+    yolo_df, _ = run_armband_yolo_audit(
+        items_df=items_df,
+        weights_path=yolo_weights_path,
+        wholebody=wholebody,
+        imgsz=yolo_imgsz,
+        conf=yolo_conf,
+        device=device,
+    )
+
+    rows = []
+    for d_row, y_row in zip(dino_df.itertuples(index=False), yolo_df.itertuples(index=False)):
+        arm_st = str(y_row.armband_yolo_status)
+        arm_ok = arm_st != "ng"
+        p_braid = float(d_row.p_braid_ok)
+        braid_ok = p_braid >= braid_threshold
+
+        if arm_st == "ok" and braid_ok:
+            bucket = "both_ok"
+        elif arm_st == "hidden" and braid_ok:
+            bucket = "hidden_arm_ok"
+        elif arm_ok and not braid_ok:
+            bucket = "fix_braid_only"
+        elif (not arm_ok) and braid_ok:
+            bucket = "fix_armband_only"
+        else:
+            bucket = "both_ng"
+
+        ng_reasons = []
+        if not arm_ok and y_row.armband_yolo_reason:
+            ng_reasons.append(str(y_row.armband_yolo_reason))
+        if not braid_ok:
+            ng_reasons.append("braid_ng")
+
+        rows.append(
+            {
+                "image_id": str(d_row.image_id),
+                "file_name": str(d_row.file_name),
+                "file_path": str(d_row.file_path),
+                "orientation": str(d_row.orientation),
+                "framing": str(d_row.framing),
+                "leaf_path": str(d_row.leaf_path),
+                "md5": str(d_row.md5),
+                "armband_status": arm_st,
+                "armband_ok": arm_ok,
+                "braid_ok": braid_ok,
+                "pass_core": arm_ok and braid_ok,
+                "pass_all": arm_ok and braid_ok,
+                "repair_bucket": bucket,
+                "p_braid_ok": round(p_braid, 4),
+                "p_armband_ok": round(float(d_row.p_armband_ok), 4),
+                "armband_yolo_left_conf": float(y_row.armband_yolo_left_conf),
+                "armband_yolo_right_conf": float(y_row.armband_yolo_right_conf),
+                "armband_yolo_count": int(y_row.armband_yolo_count),
+                "boxes_json": str(y_row.boxes_json),
+                "ng_reasons": "; ".join(ng_reasons),
+                "armband_left": "present" if arm_st == "ok" else ("occluded" if arm_st == "hidden" else "absent"),
+                "armband_right": "present" if y_row.armband_yolo_right_conf >= yolo_conf else "absent",
+                "braid_right": "present" if braid_ok else "absent",
+                "braid_right_red_tie": "present" if braid_ok else "absent",
+                "braid_left": "absent",
+                "pouch_left": "",
+                "pouch_right": "",
+                "pouch_count": 0,
+                "notes": (
+                    f"[{bucket}] YOLO arm={arm_st} (L={y_row.armband_yolo_left_conf:.2f}, "
+                    f"R={y_row.armband_yolo_right_conf:.2f}) | DINO p_braid={p_braid:.2f}"
+                ),
+            }
+        )
+
+    hybrid_df = pd.DataFrame(rows)
+    summary_df = (
+        hybrid_df.groupby("orientation")
+        .agg(
+            total=("image_id", "count"),
+            both_ok=("repair_bucket", lambda s: int((s == "both_ok").sum())),
+            hidden_arm_ok=("repair_bucket", lambda s: int((s == "hidden_arm_ok").sum())),
+            fix_braid_only=("repair_bucket", lambda s: int((s == "fix_braid_only").sum())),
+            fix_armband_only=("repair_bucket", lambda s: int((s == "fix_armband_only").sum())),
+            both_ng=("repair_bucket", lambda s: int((s == "both_ng").sum())),
+        )
+        .reset_index()
+    )
+    return hybrid_df, summary_df
+

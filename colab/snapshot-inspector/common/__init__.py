@@ -22,6 +22,7 @@ from .armband_detector import (
     export_armband_yolo_review_html,
     export_bbox_labeling_html,
     run_armband_yolo_audit,
+    run_hybrid_accessory_audit,
     select_armband_bbox_candidates,
     train_armband_yolo,
 )
@@ -203,6 +204,7 @@ __all__ = [
     "run_accessory_audit",
     "run_armband_yolo_audit",
     "run_dataset_audit",
+    "run_hybrid_accessory_audit",
     "run_taxonomy_inspection",
     "run_vlm_accessory_audit",
     "save_distilled_accessory_bundle",
