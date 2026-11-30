@@ -287,78 +287,189 @@ def _build_opposite_braid_erase_guide(
     scores: np.ndarray,
     orientation: str = "",
     correct_side: str = "right",
+    ref_scale: float | None = None,
     mask_blur_radius: float = 6.0,
 ) -> tuple[Image.Image | None, Image.Image | None, bool]:
     """
     反対側の頬（`correct_side="right"` のときはキャラ左頬＝画面右側）にある誤った三つ編み・赤留め具を
-    HSV 赤色検出＋アンカー位置から特定し、OpenCV `INPAINT_TELEA` で事前消去した画像と消去マスクを返す。
+    厳密な深紅 HSV+RGB 連結成分検出で特定し、OpenCV `INPAINT_TELEA` で事前消去した画像と消去マスクを返す。
+
+    NOTE:
+      - `three_quarter_right` 等では反対側の耳が遠近法で縮むため、必ず手前側アンカー基準の `ref_scale` を使用する。
+      - 頬のチークや口・肌影の誤検出を防ぐため、顔中心（目・鼻・口）を探索 ROI から除外する。
+      - 反対側に赤い留め具が検出されない場合は誤消去を防ぐため空マスク（全黒）を返す。
     """
-    img_h, img_w = img_bgr.shape[:2]
-    opp_side = "left" if str(correct_side).strip().lower() == "right" else "right"
-    opp_anchor = _estimate_braid_anchor(
-        kps, scores, img_w=img_w, img_h=img_h, orientation=orientation, side=opp_side
-    )
-    if opp_anchor is None:
+    if kps is None or len(kps) == 0:
         return None, None, False
 
-    ox = opp_anchor["x_top"]
-    oy = opp_anchor["y_top"]
-    scale = opp_anchor["scale"]
+    img_h, img_w = img_bgr.shape[:2]
+    kp = kps[0]
+    sc = scores[0]
+
+    opp_side = "left" if str(correct_side).strip().lower() == "right" else "right"
     outward = 1.0 if opp_side == "left" else -1.0
 
-    # 反対側頬〜顎下・首横の探索 ROI で赤い留め具ピクセルを探す
-    x0 = max(0, int(round(ox - (0.45 if outward > 0 else 0.90) * scale)))
-    x1 = min(img_w, int(round(ox + (0.90 if outward > 0 else 0.45) * scale)))
-    y0 = max(0, int(round(oy + 0.15 * scale)))
-    y1 = min(img_h, int(round(oy + 2.15 * scale)))
+    opp_eye_idx = KP["left_eye"] if opp_side == "left" else KP["right_eye"]
+    opp_ear_idx = KP["left_ear"] if opp_side == "left" else KP["right_ear"]
+    opp_sh_idx = KP["left_shoulder"] if opp_side == "left" else KP["right_shoulder"]
+
+    # 手前側の信頼できる頭スケールを優先（遠近法で潰れた反対側耳スケールを使わない）
+    scale = float(ref_scale) if (ref_scale is not None and ref_scale >= 12.0) else None
+    if scale is None:
+        opp_anchor = _estimate_braid_anchor(
+            kps, scores, img_w=img_w, img_h=img_h, orientation=orientation, side=opp_side
+        )
+        if opp_anchor is None:
+            return None, None, False
+        scale = float(opp_anchor["scale"])
+
+    # 反対側探索の基準点（反対側の目・耳・鼻から決定）
+    ref_x = None
+    ref_y = None
+    if sc[opp_eye_idx] >= 0.25:
+        ref_x = float(kp[opp_eye_idx][0])
+        ref_y = float(kp[opp_eye_idx][1])
+    elif sc[opp_ear_idx] >= 0.25:
+        ref_x = float(kp[opp_ear_idx][0])
+        ref_y = float(kp[opp_ear_idx][1])
+    elif sc[KP["nose"]] >= 0.25:
+        ref_x = float(kp[KP["nose"]][0]) + 0.35 * scale * outward
+        ref_y = float(kp[KP["nose"]][1]) - 0.15 * scale
+    else:
+        return None, None, False
+
+    # 反対側頬の外側〜首横・肩上までの探索 ROI
+    if outward > 0:
+        x_inner = ref_x + 0.12 * scale
+        if sc[KP["nose"]] >= 0.25:
+            x_inner = max(x_inner, float(kp[KP["nose"]][0]) + 0.32 * scale)
+        x_outer = ref_x + 1.65 * scale
+        if sc[opp_sh_idx] >= 0.25:
+            x_outer = max(x_outer, float(kp[opp_sh_idx][0]) + 0.65 * scale)
+        x0 = max(0, int(round(x_inner)))
+        x1 = min(img_w, int(round(x_outer)))
+    else:
+        x_inner = ref_x - 0.12 * scale
+        if sc[KP["nose"]] >= 0.25:
+            x_inner = min(x_inner, float(kp[KP["nose"]][0]) - 0.32 * scale)
+        x_outer = ref_x - 1.65 * scale
+        if sc[opp_sh_idx] >= 0.25:
+            x_outer = min(x_outer, float(kp[opp_sh_idx][0]) - 0.65 * scale)
+        x0 = max(0, int(round(x_outer)))
+        x1 = min(img_w, int(round(x_inner)))
+
+    y0 = max(0, int(round(ref_y + 0.35 * scale)))
+    y1 = min(img_h, int(round(ref_y + 2.65 * scale)))
+
+    # 顔中心（両目・鼻・口）保護マスク（探索・消去の両方で除外）
+    face_protect = np.zeros((img_h, img_w), dtype=np.uint8)
+    for e_idx, r_mult in (
+        (KP["left_eye"], 0.30),
+        (KP["right_eye"], 0.30),
+        (KP["nose"], 0.32),
+    ):
+        if sc[e_idx] >= 0.25:
+            cv2.circle(
+                face_protect,
+                (int(round(kp[e_idx][0])), int(round(kp[e_idx][1]))),
+                max(10, int(round(scale * r_mult))),
+                255,
+                thickness=-1,
+            )
+    if sc[KP["nose"]] >= 0.25:
+        mouth_x = int(round(kp[KP["nose"]][0]))
+        mouth_y = int(round(kp[KP["nose"]][1] + 0.42 * scale))
+        cv2.circle(
+            face_protect,
+            (mouth_x, mouth_y),
+            max(12, int(round(scale * 0.36))),
+            255,
+            thickness=-1,
+        )
 
     found_red = False
-    rx, ry = ox + 0.10 * scale * outward, oy + 1.25 * scale
-    if x1 > x0 + 4 and y1 > y0 + 4:
+    best_cx, best_cy = 0.0, 0.0
+    best_blob_mask = None
+
+    if x1 > x0 + 6 and y1 > y0 + 6:
         roi_bgr = img_bgr[y0:y1, x0:x1]
         hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
         h_ch, s_ch, v_ch = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
-        red_mask = ((h_ch <= 12) | (h_ch >= 168)) & (s_ch >= 95) & (v_ch >= 70)
-        ys, xs = np.where(red_mask)
-        if len(xs) >= 8:
+        b_ch = roi_bgr[:, :, 0].astype(np.int16)
+        g_ch = roi_bgr[:, :, 1].astype(np.int16)
+        r_ch = roi_bgr[:, :, 2].astype(np.int16)
+
+        # 肌チーク・ピンク口・茶髪影を弾き、深紅の髪留め帯だけを抽出
+        red_bin = (
+            ((h_ch <= 7) | (h_ch >= 172))
+            & (s_ch >= 125)
+            & (v_ch >= 50)
+            & ((r_ch - np.maximum(g_ch, b_ch)) >= 45)
+        ).astype(np.uint8) * 255
+        # 顔保護領域の赤（口・チーク）を探索段階から除外
+        red_bin[face_protect[y0:y1, x0:x1] > 0] = 0
+
+        # 細かい分断を繋ぎ、孤立ノイズを除去
+        k_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        red_bin = cv2.morphologyEx(red_bin, cv2.MORPH_CLOSE, k_close)
+
+        num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(red_bin, connectivity=8)
+        min_area = max(14, int(round((scale * 0.09) ** 2)))
+        max_area = int(round((scale * 0.90) ** 2))
+
+        best_score = -1.0
+        best_label = -1
+        for lbl in range(1, num_labels):
+            area = int(stats[lbl, cv2.CC_STAT_AREA])
+            if area < min_area or area > max_area:
+                continue
+            cx_local, cy_local = float(centroids[lbl][0]), float(centroids[lbl][1])
+            # 反対側の頬〜首横の理想位置に近いほど少し加点しつつ面積優先
+            ideal_x = ref_x + 0.65 * scale * outward
+            ideal_y = ref_y + 1.45 * scale
+            dist = math.hypot((x0 + cx_local) - ideal_x, (y0 + cy_local) - ideal_y)
+            score = float(area) / (1.0 + dist / max(scale * 1.5, 1.0))
+            if score > best_score:
+                best_score = score
+                best_label = lbl
+
+        if best_label > 0:
             found_red = True
-            rx = float(x0 + np.median(xs))
-            ry = float(y0 + np.median(ys))
+            best_cx = float(x0 + centroids[best_label][0])
+            best_cy = float(y0 + centroids[best_label][1])
+            best_blob_mask = np.zeros((img_h, img_w), dtype=np.uint8)
+            best_blob_mask[y0:y1, x0:x1][labels == best_label] = 255
 
-    # 消去マスク（カプセル形状: 赤留め具を中心に上下の三つ編み本体＋毛先をカバー）
+    # 赤い留め具が反対側に無い場合は誤消去を防ぐため空マスク（Pass 1 スキップ扱い）を返す
+    if not found_red:
+        orig_rgb = Image.fromarray(cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB))
+        empty_mask = Image.new("L", (img_w, img_h), 0)
+        return orig_rgb, empty_mask, False
+
+    # 消去マスク: 検出した赤い留め具を中心に、上の三つ編み本体＋下の毛先を信頼スケールでカバー
     mask_np = np.zeros((img_h, img_w), dtype=np.uint8)
-    if found_red:
-        p1 = (int(round(rx - 0.12 * scale * outward)), int(round(ry - 0.72 * scale)))
-        p2 = (int(round(rx + 0.10 * scale * outward)), int(round(ry + 0.55 * scale)))
-        thickness = max(14, int(round(scale * 0.62)))
-    else:
-        p1 = (int(round(ox + 0.05 * scale * outward)), int(round(oy + 0.45 * scale)))
-        p2 = (int(round(ox + 0.15 * scale * outward)), int(round(oy + 1.75 * scale)))
-        thickness = max(14, int(round(scale * 0.56)))
-
+    p1 = (int(round(best_cx - 0.06 * scale * outward)), int(round(best_cy - 0.85 * scale)))
+    p2 = (int(round(best_cx + 0.04 * scale * outward)), int(round(best_cy + 0.58 * scale)))
+    thickness = max(18, int(round(scale * 0.44)))
     cv2.line(mask_np, p1, p2, 255, thickness=thickness)
-    # 目・顔中心を誤って消さないよう、両目の近傍を安全ガードでマスクから除外
-    kp = kps[0]
-    sc = scores[0]
-    for e_idx in (KP["left_eye"], KP["right_eye"], KP["nose"]):
-        if sc[e_idx] >= 0.25:
-            cv2.circle(
-                mask_np,
-                (int(round(kp[e_idx][0])), int(round(kp[e_idx][1]))),
-                max(8, int(round(scale * 0.28))),
-                0,
-                thickness=-1,
-            )
+
+    if best_blob_mask is not None:
+        dil_px = max(8, int(round(scale * 0.22)))
+        k_dil = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil_px * 2 + 1, dil_px * 2 + 1))
+        mask_np = cv2.bitwise_or(mask_np, cv2.dilate(best_blob_mask, k_dil, iterations=1))
+
+    # 目・鼻・口は安全ガードで必ずマスクから除外
+    mask_np[face_protect > 0] = 0
 
     # OpenCV Telea で反対側の三つ編み・赤留め具を事前消去（SDXL の残像再描画を防止）
-    telea_bgr = cv2.inpaint(img_bgr, mask_np, inpaintRadius=9, flags=cv2.INPAINT_TELEA)
+    telea_bgr = cv2.inpaint(img_bgr, mask_np, inpaintRadius=11, flags=cv2.INPAINT_TELEA)
     erase_guided = Image.fromarray(cv2.cvtColor(telea_bgr, cv2.COLOR_BGR2RGB))
 
     erase_mask_img = Image.fromarray(mask_np, mode="L")
     if mask_blur_radius > 0:
         erase_mask_img = erase_mask_img.filter(ImageFilter.GaussianBlur(radius=float(mask_blur_radius)))
 
-    return erase_guided, erase_mask_img, found_red
+    return erase_guided, erase_mask_img, True
 
 
 def prepare_braid_inpaint_batch(
@@ -480,6 +591,7 @@ def prepare_braid_inpaint_batch(
                 scores=scores,
                 orientation=ori,
                 correct_side=side,
+                ref_scale=anchor["scale"],
                 mask_blur_radius=mask_blur_radius,
             )
             if eg_img is not None and em_img is not None:
@@ -549,7 +661,7 @@ def export_inpaint_prep_preview_html(
                 "found_red": found_red,
                 "info": (
                     f"mode={r.mode} | anchor=({r.x_top}, {r.y_top}) | scale={r.head_scale} | "
-                    f"反対側赤留め具={'検出あり' if found_red else 'なし(推定位置)'}"
+                    f"反対側赤留め具={'検出あり' if found_red else 'なし(Pass1スキップ)'}"
                 ),
                 "orig": _pil_to_b64_jpeg(str(r.file_path)),
                 "erase_guided": _pil_to_b64_jpeg(str(getattr(r, "erase_guided_path", ""))),
