@@ -151,20 +151,15 @@ def build_distilled_feature_matrix(
     orientations: list[str] | pd.Series,
     orientation_vocab: list[str] | None = None,
     upper_weight: float = 1.25,
-    orientation_weight: float = 1.0,
+    orientation_weight: float = 0.0,
 ) -> tuple[np.ndarray, list[str]]:
     """
-    L2 正規化した全体＋上半身 DINOv2 空間ブロックに、向きの One-Hot を連結して特徴行列を作る。
+    L2 正規化した全体＋上半身 DINOv2 空間ブロックを連結して特徴行列を作る。
+    orientation_weight > 0 の場合のみ向き One-Hot を付与する（デフォルト 0.0 = 純粋視覚特徴のみ）。
     """
     ori_list = [str(o) for o in orientations]
     if orientation_vocab is None:
         orientation_vocab = sorted(set(ori_list))
-
-    ori_to_idx = {o: i for i, o in enumerate(orientation_vocab)}
-    ori_ohe = np.zeros((len(ori_list), len(orientation_vocab)), dtype=np.float32)
-    for row_i, o in enumerate(ori_list):
-        if o in ori_to_idx:
-            ori_ohe[row_i, ori_to_idx[o]] = orientation_weight
 
     blocks = [
         _l2_normalize_rows(feat_pack["full_cls"]),
@@ -173,8 +168,15 @@ def build_distilled_feature_matrix(
         _l2_normalize_rows(feat_pack["upper_cls"]) * upper_weight,
         _l2_normalize_rows(feat_pack["upper_lr"]) * (upper_weight * 0.90),
         _l2_normalize_rows(feat_pack["upper_tb"]) * (upper_weight * 0.50),
-        ori_ohe,
     ]
+    if orientation_weight > 0.0 and orientation_vocab:
+        ori_to_idx = {o: i for i, o in enumerate(orientation_vocab)}
+        ori_ohe = np.zeros((len(ori_list), len(orientation_vocab)), dtype=np.float32)
+        for row_i, o in enumerate(ori_list):
+            if o in ori_to_idx:
+                ori_ohe[row_i, ori_to_idx[o]] = orientation_weight
+        blocks.append(ori_ohe)
+
     X = np.concatenate(blocks, axis=1).astype(np.float32)
     return X, orientation_vocab
 
@@ -324,19 +326,58 @@ def compute_cascade_table(
     return pd.DataFrame(rows)
 
 
+def _eval_within_orientation(
+    orientations: list[str],
+    y_true_bool: np.ndarray,
+    p_pos: np.ndarray,
+    head_name: str,
+) -> list[dict]:
+    rows = []
+    ori_arr = np.asarray(orientations)
+    for ori in sorted(set(orientations)):
+        mask = ori_arr == ori
+        yt = y_true_bool[mask]
+        pp = p_pos[mask]
+        n = int(mask.sum())
+        pos = int(yt.sum())
+        pred = pp >= 0.5
+        acc = float(accuracy_score(yt, pred)) if n > 0 else 0.0
+        f1 = float(f1_score(yt, pred, average="macro", zero_division=0)) if n > 0 else 0.0
+        ap = float(average_precision_score(yt.astype(int), pp)) if (0 < pos < n) else None
+        rows.append(
+            {
+                "head": head_name,
+                "orientation": ori,
+                "n": n,
+                "pos": pos,
+                "cv_acc": round(acc, 4),
+                "cv_macro_f1": round(f1, 4),
+                "cv_ap": round(ap, 4) if ap is not None else None,
+            }
+        )
+    return rows
+
+
 def train_distilled_accessory_bundle(
     teacher_df: pd.DataFrame,
     feat_pack: dict[str, np.ndarray],
     target_cols: tuple[str, ...] = DISTILLED_ACCESSORY_TARGETS,
     cv_splits: int = 5,
+    orientation_weight: float = 0.0,
     random_state: int = 42,
 ) -> tuple[dict, pd.DataFrame, pd.DataFrame]:
     """
     VLM 教師データ（CSV / DataFrame）とマルチスケール DINOv2 特徴から、
-    部位別マルチヘッド分類器＋直接 `pass_core` 分類器を 5-fold CV 付きで学習する。
+    部位別マルチヘッド分類器＋独立した `armband_ok` / `braid_ok` / `pass_core` 2値分類器を
+    5-fold CV 付きで学習する。
     """
     ori_col = "orientation" if "orientation" in teacher_df.columns else "label_orientation"
-    X, orientation_vocab = build_distilled_feature_matrix(feat_pack, teacher_df[ori_col])
+    ori_list = [str(o) for o in teacher_df[ori_col]]
+    X, orientation_vocab = build_distilled_feature_matrix(
+        feat_pack,
+        ori_list,
+        orientation_weight=orientation_weight,
+    )
 
     heads: dict[str, dict] = {}
     metrics_rows: list[dict] = []
@@ -366,34 +407,61 @@ def train_distilled_accessory_bundle(
             }
         )
 
-    # 直接 pass_core 2値ヘッド（カスケード確率用）
-    y_pass_bool = teacher_df["pass_core"].astype(bool).values
-    y_pass_str = ["True" if v else "False" for v in y_pass_bool]
-    pass_res = _fit_cv_logreg_head(X, y_pass_str, cv_splits=cv_splits, random_state=random_state)
-    pos_idx = pass_res["classes"].index("True") if "True" in pass_res["classes"] else 0
-    oof_p_pass = (
-        pass_res["oof_proba"][:, pos_idx]
-        if pass_res["constant_class"] is None
-        else np.full(len(y_pass_bool), 1.0 if pass_res["constant_class"] == "True" else 0.0)
-    )
+    # 独立した 2 値ヘッド: armband_ok / braid_ok / pass_core
+    within_ori_rows: list[dict] = []
+    oof_binary_probs: dict[str, np.ndarray] = {}
+    cascade_by_part: dict[str, pd.DataFrame] = {}
 
-    heads["pass_core"] = {
-        "constant_class": pass_res["constant_class"],
-        "classes": pass_res["classes"],
-        "best_c": pass_res["best_c"],
-        "model": pass_res["model"],
-        "label_encoder": pass_res["label_encoder"],
-    }
-    metrics_rows.append(
-        {
-            "head": "pass_core (direct)",
-            "n_classes": len(pass_res["classes"]),
-            "best_c": pass_res["best_c"],
-            "cv_acc": round(pass_res["cv_acc"], 4),
-            "cv_macro_f1": round(pass_res["cv_macro_f1"], 4),
-            "cv_ap": round(pass_res["cv_ap"], 4) if pass_res["cv_ap"] is not None else None,
+    for bcol in ("armband_ok", "braid_ok", "pass_core"):
+        if bcol not in teacher_df.columns:
+            continue
+        yb = teacher_df[bcol].astype(bool).values
+        ys = ["True" if v else "False" for v in yb]
+        bres = _fit_cv_logreg_head(X, ys, cv_splits=cv_splits, random_state=random_state)
+        pos_idx = bres["classes"].index("True") if "True" in bres["classes"] else 0
+        oof_p = (
+            bres["oof_proba"][:, pos_idx]
+            if bres["constant_class"] is None
+            else np.full(len(yb), 1.0 if bres["constant_class"] == "True" else 0.0)
+        )
+        oof_binary_probs[bcol] = oof_p
+        heads[bcol] = {
+            "constant_class": bres["constant_class"],
+            "classes": bres["classes"],
+            "best_c": bres["best_c"],
+            "model": bres["model"],
+            "label_encoder": bres["label_encoder"],
         }
-    )
+        label_name = f"{bcol} (independent)" if bcol != "pass_core" else "pass_core (direct)"
+        metrics_rows.append(
+            {
+                "head": label_name,
+                "n_classes": len(bres["classes"]),
+                "best_c": bres["best_c"],
+                "cv_acc": round(bres["cv_acc"], 4),
+                "cv_macro_f1": round(bres["cv_macro_f1"], 4),
+                "cv_ap": round(bres["cv_ap"], 4) if bres["cv_ap"] is not None else None,
+            }
+        )
+        cascade_by_part[bcol] = compute_cascade_table(yb, oof_p)
+        if bcol in ("armband_ok", "braid_ok"):
+            within_ori_rows.extend(_eval_within_orientation(ori_list, yb, oof_p, bcol))
+
+    # 独立ヘッド積 (p_armband_ok * p_braid_ok) の pass_core 評価
+    y_pass_bool = teacher_df["pass_core"].astype(bool).values
+    if "armband_ok" in oof_binary_probs and "braid_ok" in oof_binary_probs:
+        oof_p_prod = oof_binary_probs["armband_ok"] * oof_binary_probs["braid_ok"]
+        pred_prod = (oof_binary_probs["armband_ok"] >= 0.5) & (oof_binary_probs["braid_ok"] >= 0.5)
+        metrics_rows.append(
+            {
+                "head": "pass_core (armband_ok & braid_ok)",
+                "n_classes": 2,
+                "best_c": None,
+                "cv_acc": round(float(accuracy_score(y_pass_bool, pred_prod)), 4),
+                "cv_macro_f1": round(float(f1_score(y_pass_bool, pred_prod, average="macro", zero_division=0)), 4),
+                "cv_ap": round(float(average_precision_score(y_pass_bool.astype(int), oof_p_prod)), 4),
+            }
+        )
 
     # 部位ヘッド OOF 予測からゴールデンルール合成した pass_core 精度も比較
     composed_pass = []
@@ -414,14 +482,17 @@ def train_distilled_accessory_bundle(
     )
 
     metrics_df = pd.DataFrame(metrics_rows)
-    cascade_df = compute_cascade_table(y_pass_bool, oof_p_pass)
+    cascade_df = cascade_by_part.get("pass_core", pd.DataFrame())
 
     bundle = {
-        "version": "distilled_v1",
+        "version": "distilled_v2",
         "orientation_vocab": orientation_vocab,
+        "orientation_weight": float(orientation_weight),
         "target_cols": [c for c in target_cols if c in heads],
         "heads": heads,
         "n_train": len(teacher_df),
+        "within_orientation_df": pd.DataFrame(within_ori_rows),
+        "cascade_by_part": cascade_by_part,
     }
     return bundle, metrics_df, cascade_df
 
@@ -443,6 +514,14 @@ def load_distilled_accessory_bundle(bundle_path: str) -> dict:
     return bundle
 
 
+def _predict_binary_head_prob(head: dict, X: np.ndarray, n: int) -> np.ndarray:
+    if head["constant_class"] is not None:
+        return np.full(n, 1.0 if head["constant_class"] == "True" else 0.0, dtype=np.float32)
+    proba = head["model"].predict_proba(X)
+    pos_idx = head["classes"].index("True")
+    return proba[:, pos_idx]
+
+
 def predict_distilled_accessory_batch(
     items_df: pd.DataFrame,
     feat_pack: dict[str, np.ndarray],
@@ -450,38 +529,43 @@ def predict_distilled_accessory_batch(
     require_pouch: bool = False,
     allow_occluded_left_arm: bool = True,
     allow_occluded_right_braid: bool = False,
-    escalate_low: float = 0.20,
-    escalate_high: float = 0.80,
+    escalate_low: float = 0.35,
+    escalate_high: float = 0.65,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
-    蒸留バンドルで対象画像群をローカル推論し、部位予測・pass_core 確率・
-    カスケードルーティング (`auto_pass` / `auto_ng` / `escalate_vlm`) を付与して返す。
+    蒸留バンドルで対象画像群をローカル推論し、独立した `armband_ok` / `braid_ok` 確率・
+    ルーティング・補修バケット (`both_ok` / `fix_braid_only` / `fix_armband_only` / `both_ng`) を付与する。
     """
     ori_col = "orientation" if "orientation" in items_df.columns else "label_orientation"
     X, _ = build_distilled_feature_matrix(
         feat_pack,
         items_df[ori_col],
         orientation_vocab=bundle["orientation_vocab"],
+        orientation_weight=float(bundle.get("orientation_weight", 0.0)),
     )
 
+    n = len(items_df)
     heads = bundle["heads"]
     pred_states: dict[str, list[str]] = {}
     for col in bundle["target_cols"]:
         h = heads[col]
         if h["constant_class"] is not None:
-            pred_states[col] = [str(h["constant_class"])] * len(items_df)
+            pred_states[col] = [str(h["constant_class"])] * n
         else:
             proba = h["model"].predict_proba(X)
             idx = np.argmax(proba, axis=1)
             pred_states[col] = list(h["label_encoder"].inverse_transform(idx))
 
-    ph = heads["pass_core"]
-    if ph["constant_class"] is not None:
-        p_pass = np.full(len(items_df), 1.0 if ph["constant_class"] == "True" else 0.0)
-    else:
-        proba = ph["model"].predict_proba(X)
-        pos_idx = ph["classes"].index("True")
-        p_pass = proba[:, pos_idx]
+    p_arm = _predict_binary_head_prob(heads["armband_ok"], X, n) if "armband_ok" in heads else None
+    p_braid = _predict_binary_head_prob(heads["braid_ok"], X, n) if "braid_ok" in heads else None
+    p_pass_direct = _predict_binary_head_prob(heads["pass_core"], X, n) if "pass_core" in heads else None
+
+    def _route(prob: float) -> str:
+        if prob >= escalate_high:
+            return "auto_pass"
+        if prob <= escalate_low:
+            return "auto_ng"
+        return "escalate_vlm"
 
     rows = []
     for i, row in enumerate(items_df.itertuples(index=False)):
@@ -492,13 +576,24 @@ def predict_distilled_accessory_batch(
             allow_occluded_left_arm=allow_occluded_left_arm,
             allow_occluded_right_braid=allow_occluded_right_braid,
         )
-        prob = float(p_pass[i])
-        if prob >= escalate_high:
-            route = "auto_pass"
-        elif prob <= escalate_low:
-            route = "auto_ng"
+        pa = float(p_arm[i]) if p_arm is not None else (1.0 if judge["armband_ok"] else 0.0)
+        pb = float(p_braid[i]) if p_braid is not None else (1.0 if judge["braid_ok"] else 0.0)
+        pp = float(p_pass_direct[i]) if p_pass_direct is not None else (pa * pb)
+
+        arm_ok_pred = pa >= 0.5
+        braid_ok_pred = pb >= 0.5
+        if arm_ok_pred and braid_ok_pred:
+            bucket = "both_ok"
+        elif arm_ok_pred and not braid_ok_pred:
+            bucket = "fix_braid_only"
+        elif not arm_ok_pred and braid_ok_pred:
+            bucket = "fix_armband_only"
         else:
-            route = "escalate_vlm"
+            bucket = "both_ng"
+
+        arm_route = _route(pa)
+        braid_route = _route(pb)
+        route = _route(pp)
 
         rows.append(
             {
@@ -509,8 +604,13 @@ def predict_distilled_accessory_batch(
                 "framing": str(getattr(row, "label_framing", getattr(row, "framing", ""))),
                 "leaf_path": str(getattr(row, "leaf_path", getattr(row, "final_leaf", ""))),
                 "md5": str(feat_pack["md5s"][i]),
-                "p_pass_core": round(prob, 4),
+                "p_armband_ok": round(pa, 4),
+                "p_braid_ok": round(pb, 4),
+                "p_pass_core": round(pp, 4),
+                "armband_route": arm_route,
+                "braid_route": braid_route,
                 "route": route,
+                "repair_bucket": bucket,
                 **judge,
                 "armband_left": st.get("armband_left", ""),
                 "armband_right": st.get("armband_right", ""),
@@ -520,7 +620,7 @@ def predict_distilled_accessory_batch(
                 "pouch_left": st.get("pouch_left", ""),
                 "pouch_right": st.get("pouch_right", ""),
                 "pouch_count": 0,
-                "notes": f"distilled p_pass_core={prob:.3f} | route={route}",
+                "notes": f"[{bucket}] p_arm={pa:.2f} ({arm_route}) | p_braid={pb:.2f} ({braid_route})",
             }
         )
 
@@ -529,14 +629,13 @@ def predict_distilled_accessory_batch(
         pred_df.groupby("orientation")
         .agg(
             total=("image_id", "count"),
-            auto_pass=("route", lambda s: int((s == "auto_pass").sum())),
-            escalate_vlm=("route", lambda s: int((s == "escalate_vlm").sum())),
-            auto_ng=("route", lambda s: int((s == "auto_ng").sum())),
-            rule_pass=("pass_core", "sum"),
+            both_ok=("repair_bucket", lambda s: int((s == "both_ok").sum())),
+            fix_braid_only=("repair_bucket", lambda s: int((s == "fix_braid_only").sum())),
+            fix_armband_only=("repair_bucket", lambda s: int((s == "fix_armband_only").sum())),
+            both_ng=("repair_bucket", lambda s: int((s == "both_ng").sum())),
+            arm_escalate=("armband_route", lambda s: int((s == "escalate_vlm").sum())),
+            braid_escalate=("braid_route", lambda s: int((s == "escalate_vlm").sum())),
         )
         .reset_index()
     )
-    summary_df["local_saved_pct"] = (
-        (summary_df["auto_pass"] + summary_df["auto_ng"]) / summary_df["total"] * 100.0
-    ).round(1)
     return pred_df, summary_df
