@@ -623,6 +623,70 @@ def _build_opposite_braid_erase_guide(
     return erase_guided, erase_mask_img, True
 
 
+def _build_yolo_erase_guide(
+    img_bgr: np.ndarray,
+    yolo_model,
+    kps: np.ndarray,
+    scores: np.ndarray,
+    ref_scale: float,
+    conf: float = 0.25,
+    imgsz: int = 640,
+    device: int | str = 0,
+    pad_ratio: float = 0.12,
+    mask_blur_radius: float = 6.0,
+) -> tuple[Image.Image, Image.Image, bool]:
+    """
+    学習済み `left_braid` YOLO11n の検出 BBox から穴のない滑らかな消去マスクと
+    OpenCV `INPAINT_TELEA` 事前消去画像を生成する（目・鼻・口は安全ガードで除外）。
+    """
+    img_h, img_w = img_bgr.shape[:2]
+    res = yolo_model.predict(img_bgr, imgsz=imgsz, conf=conf, device=device, verbose=False)[0]
+    boxes = res.boxes.xyxy.cpu().numpy() if (res.boxes is not None and len(res.boxes) > 0) else np.empty((0, 4))
+
+    if len(boxes) == 0:
+        orig_rgb = Image.fromarray(cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB))
+        return orig_rgb, Image.new("L", (img_w, img_h), 0), False
+
+    mask_np = np.zeros((img_h, img_w), dtype=np.uint8)
+    for x1, y1, x2, y2 in boxes:
+        bw = max(4.0, float(x2 - x1))
+        bh = max(4.0, float(y2 - y1))
+        cx = int(round(0.5 * (x1 + x2)))
+        cy = int(round(0.5 * (y1 + y2)))
+        rx = max(6, int(round(bw * (0.5 + pad_ratio))))
+        ry = max(6, int(round(bh * (0.5 + pad_ratio))))
+        cv2.ellipse(mask_np, (cx, cy), (rx, ry), 0.0, 0.0, 360.0, 255, thickness=-1)
+
+    # 目・鼻・口を安全ガードでマスクから除外
+    if kps is not None and len(kps) > 0:
+        kp, sc = kps[0], scores[0]
+        for e_idx, r_mult in ((KP["left_eye"], 0.28), (KP["right_eye"], 0.28), (KP["nose"], 0.28)):
+            if sc[e_idx] >= 0.25:
+                cv2.circle(
+                    mask_np,
+                    (int(round(kp[e_idx][0])), int(round(kp[e_idx][1]))),
+                    max(8, int(round(ref_scale * r_mult))),
+                    0,
+                    thickness=-1,
+                )
+        if sc[KP["nose"]] >= 0.25:
+            cv2.circle(
+                mask_np,
+                (int(round(kp[KP["nose"]][0])), int(round(kp[KP["nose"]][1] + 0.42 * ref_scale))),
+                max(10, int(round(ref_scale * 0.30))),
+                0,
+                thickness=-1,
+            )
+
+    telea_bgr = cv2.inpaint(img_bgr, mask_np, inpaintRadius=11, flags=cv2.INPAINT_TELEA)
+    erase_guided = Image.fromarray(cv2.cvtColor(telea_bgr, cv2.COLOR_BGR2RGB))
+    erase_mask_img = Image.fromarray(mask_np, mode="L")
+    if mask_blur_radius > 0:
+        erase_mask_img = erase_mask_img.filter(ImageFilter.GaussianBlur(radius=float(mask_blur_radius)))
+
+    return erase_guided, erase_mask_img, True
+
+
 def prepare_braid_inpaint_batch(
     items_df: pd.DataFrame,
     wholebody,
@@ -630,6 +694,9 @@ def prepare_braid_inpaint_batch(
     side: str = "right",
     stamp_png_path: str | None = None,
     generate_erase_mask: bool = True,
+    erase_yolo_weights: str | None = None,
+    erase_yolo_conf: float = 0.25,
+    erase_yolo_device: int | str = 0,
     length_mult: float = 1.65,
     width_mult: float = 0.26,
     mask_dilate_mult: float = 0.22,
@@ -641,6 +708,7 @@ def prepare_braid_inpaint_batch(
       - Pass 1 (反対側消去): `erase_guided/<name>.png` (Telea 事前消去) + `erase_masks/<name>_erase_mask.png`
       - Pass 2 (正解側付与): `guided/<name>.png` (カラーヒント/スタンプ) + `masks/<name>_mask.png`
     を一括生成する。
+    `erase_yolo_weights` に学習済み `braid_left_yolo11n_best.pt` を渡すと YOLO11n で高精度に Pass 1 消去マスクを生成する。
     """
     out_root = Path(output_dir)
     guided_dir = out_root / "guided"
@@ -649,6 +717,13 @@ def prepare_braid_inpaint_batch(
     erase_mask_dir = out_root / "erase_masks"
     for _d in (guided_dir, mask_dir, erase_guided_dir, erase_mask_dir):
         _d.mkdir(parents=True, exist_ok=True)
+
+    erase_yolo_model = None
+    if generate_erase_mask and erase_yolo_weights and Path(erase_yolo_weights).is_file():
+        from ultralytics import YOLO
+
+        erase_yolo_model = YOLO(str(erase_yolo_weights))
+        print(f"🎯 Pass 1 消去マスクに学習済み YOLO を使用します: {erase_yolo_weights}")
 
     stamp_rgba = (
         Image.open(stamp_png_path).convert("RGBA")
@@ -736,16 +811,28 @@ def prepare_braid_inpaint_batch(
         em_path_str = ""
         found_red = False
         if generate_erase_mask:
-            eg_img, em_img, found_red = _build_opposite_braid_erase_guide(
-                img_bgr=img_bgr,
-                kps=kps,
-                scores=scores,
-                orientation=ori,
-                correct_side=side,
-                ref_scale=anchor["scale"],
-                hair_rgb=hair_rgb,
-                mask_blur_radius=mask_blur_radius,
-            )
+            if erase_yolo_model is not None:
+                eg_img, em_img, found_red = _build_yolo_erase_guide(
+                    img_bgr=img_bgr,
+                    yolo_model=erase_yolo_model,
+                    kps=kps,
+                    scores=scores,
+                    ref_scale=anchor["scale"],
+                    conf=erase_yolo_conf,
+                    device=erase_yolo_device,
+                    mask_blur_radius=mask_blur_radius,
+                )
+            else:
+                eg_img, em_img, found_red = _build_opposite_braid_erase_guide(
+                    img_bgr=img_bgr,
+                    kps=kps,
+                    scores=scores,
+                    orientation=ori,
+                    correct_side=side,
+                    ref_scale=anchor["scale"],
+                    hair_rgb=hair_rgb,
+                    mask_blur_radius=mask_blur_radius,
+                )
             if eg_img is not None and em_img is not None:
                 eg_path = erase_guided_dir / f"{stem}.png"
                 em_path = erase_mask_dir / f"{stem}_erase_mask.png"

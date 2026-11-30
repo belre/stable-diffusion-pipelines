@@ -39,6 +39,13 @@ from .braid_inpaint_prep import (
     export_inpaint_prep_preview_html,
     prepare_braid_inpaint_batch,
 )
+from .braid_yolo_detector import (
+    build_yolo_left_braid_dataset,
+    export_braid_bbox_labeling_html,
+    export_left_braid_yolo_preview_html,
+    select_left_braid_bbox_candidates,
+    train_left_braid_yolo,
+)
 from .distilled_accessory_classifier import (
     DISTILLED_ACCESSORY_TARGETS,
     build_distilled_feature_matrix,
@@ -163,6 +170,7 @@ __all__ = [
     "build_character_profile",
     "build_distilled_feature_matrix",
     "build_yolo_armband_dataset",
+    "build_yolo_left_braid_dataset",
     "classify_shoulder_zone",
     "combine_scene_features",
     "combine_scene_features_v2",
@@ -177,7 +185,9 @@ __all__ = [
     "export_accessory_review_html",
     "export_armband_yolo_review_html",
     "export_bbox_labeling_html",
+    "export_braid_bbox_labeling_html",
     "export_inpaint_prep_preview_html",
+    "export_left_braid_yolo_preview_html",
     "export_review_html",
     "export_roi_labeling_html",
     "export_scene_predictions",
@@ -217,6 +227,7 @@ __all__ = [
     "save_results_to_drive",
     "save_scene_classifier_bundle",
     "select_armband_bbox_candidates",
+    "select_left_braid_bbox_candidates",
     "select_wd14_active_tags",
     "show_audit_suspects",
     "show_batch_variable_heatmap",
@@ -231,6 +242,7 @@ __all__ = [
     "train_accessory_detectors",
     "train_armband_yolo",
     "train_distilled_accessory_bundle",
+    "train_left_braid_yolo",
     "train_scene_classifier_bundle",
     "train_scene_classifier_bundle_v2",
     "variables_to_flat_row",
