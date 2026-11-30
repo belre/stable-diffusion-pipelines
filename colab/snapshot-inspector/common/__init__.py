@@ -35,6 +35,10 @@ from .audit import (
     run_dataset_audit,
     show_audit_suspects,
 )
+from .braid_inpaint_prep import (
+    export_inpaint_prep_preview_html,
+    prepare_braid_inpaint_batch,
+)
 from .distilled_accessory_classifier import (
     DISTILLED_ACCESSORY_TARGETS,
     build_distilled_feature_matrix,
@@ -173,6 +177,7 @@ __all__ = [
     "export_accessory_review_html",
     "export_armband_yolo_review_html",
     "export_bbox_labeling_html",
+    "export_inpaint_prep_preview_html",
     "export_review_html",
     "export_roi_labeling_html",
     "export_scene_predictions",
@@ -199,6 +204,7 @@ __all__ = [
     "parse_labeled_path",
     "predict_distilled_accessory_batch",
     "predict_scene_batch",
+    "prepare_braid_inpaint_batch",
     "prepare_scene_dataset",
     "round_or_none",
     "run_accessory_audit",
