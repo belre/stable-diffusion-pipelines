@@ -1,0 +1,389 @@
+{
+  "1": {
+    "class_type": "CheckpointLoaderSimple",
+    "inputs": {
+      "ckpt_name": "anikawaxl_v4.safetensors"
+    },
+    "_meta": {
+      "title": "Load Checkpoint (anikawaxl_v4)"
+    }
+  },
+  "2": {
+    "class_type": "LoraLoader",
+    "inputs": {
+      "lora_name": "maniol-elvish-v4.safetensors",
+      "strength_model": 0.75,
+      "strength_clip": 0.75,
+      "model": [
+        "1",
+        0
+      ],
+      "clip": [
+        "1",
+        1
+      ]
+    },
+    "_meta": {
+      "title": "Load LoRA (Pass 2 付与用・ファイル名を選択)"
+    }
+  },
+  "10": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "erase_guided_sample.png"
+    },
+    "_meta": {
+      "title": "Pass1 入力: erase_guided/<name>.png"
+    }
+  },
+  "11": {
+    "class_type": "LoadImageMask",
+    "inputs": {
+      "image": "erase_mask_sample.png",
+      "channel": "red"
+    },
+    "_meta": {
+      "title": "Pass1 マスク: erase_masks/<name>_erase_mask.png"
+    }
+  },
+  "12": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "1girl, solo, short light brown hair, simple background, clean anime lineart, smooth cel shading, seamless background continuation",
+      "clip": [
+        "1",
+        1
+      ]
+    },
+    "_meta": {
+      "title": "Pass1 Positive (消去・背景馴染ませ)"
+    }
+  },
+  "13": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "braid, side braid, hair braid, red ribbon, red hair tie, hair ornament, hairband, ponytail, artifact, blurry, smudge, seam, lowres, worst quality, watermark",
+      "clip": [
+        "1",
+        1
+      ]
+    },
+    "_meta": {
+      "title": "Pass1 Negative (三つ編み・赤留め具を禁止)"
+    }
+  },
+  "14": {
+    "class_type": "DifferentialDiffusion",
+    "inputs": {
+      "model": [
+        "1",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Pass1 DifferentialDiffusion (Base)"
+    }
+  },
+  "15": {
+    "class_type": "InpaintModelConditioning",
+    "inputs": {
+      "positive": [
+        "12",
+        0
+      ],
+      "negative": [
+        "13",
+        0
+      ],
+      "vae": [
+        "1",
+        2
+      ],
+      "pixels": [
+        "10",
+        0
+      ],
+      "mask": [
+        "11",
+        0
+      ],
+      "noise_mask": true
+    },
+    "_meta": {
+      "title": "Pass1 InpaintModelConditioning"
+    }
+  },
+  "16": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "14",
+        0
+      ],
+      "positive": [
+        "15",
+        0
+      ],
+      "negative": [
+        "15",
+        1
+      ],
+      "latent_image": [
+        "15",
+        2
+      ],
+      "seed": 123456789,
+      "steps": 28,
+      "cfg": 6.0,
+      "sampler_name": "dpmpp_2m",
+      "scheduler": "karras",
+      "denoise": 0.7
+    },
+    "_meta": {
+      "title": "Pass1 KSampler (反対側消去 denoise=0.70)"
+    }
+  },
+  "17": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "16",
+        0
+      ],
+      "vae": [
+        "1",
+        2
+      ]
+    },
+    "_meta": {
+      "title": "Pass1 VAEDecode"
+    }
+  },
+  "18": {
+    "class_type": "ImageCompositeMasked",
+    "inputs": {
+      "destination": [
+        "10",
+        0
+      ],
+      "source": [
+        "17",
+        0
+      ],
+      "x": 0,
+      "y": 0,
+      "resize_source": false,
+      "mask": [
+        "11",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Pass1 合成 (マスク外を無劣化維持)"
+    }
+  },
+  "19": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "18",
+        0
+      ],
+      "filename_prefix": "maniol_braid_pass1_erased"
+    },
+    "_meta": {
+      "title": "Save Pass1 (消去結果確認用)"
+    }
+  },
+  "20": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "guided_sample.png"
+    },
+    "_meta": {
+      "title": "Pass2 入力: guided/<name>.png (カラーヒント)"
+    }
+  },
+  "21": {
+    "class_type": "LoadImageMask",
+    "inputs": {
+      "image": "mask_sample.png",
+      "channel": "red"
+    },
+    "_meta": {
+      "title": "Pass2 マスク: masks/<name>_mask.png"
+    }
+  },
+  "22": {
+    "class_type": "ImageCompositeMasked",
+    "inputs": {
+      "destination": [
+        "18",
+        0
+      ],
+      "source": [
+        "20",
+        0
+      ],
+      "x": 0,
+      "y": 0,
+      "resize_source": false,
+      "mask": [
+        "21",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Pass1結果 + Pass2カラーヒント領域を合体"
+    }
+  },
+  "23": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "maniol-elvish, 1girl, solo, single side braid, thin braid, red hair tie, red ribbon, light brown hair, elf, pointy ears, clean anime lineart, smooth cel shading",
+      "clip": [
+        "2",
+        1
+      ]
+    },
+    "_meta": {
+      "title": "Pass2 Positive (正解側三つ編み＋赤留め具)"
+    }
+  },
+  "24": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "bad anatomy, extra hair, blurry, smudge, seam, artifact, lowres, worst quality, watermark, signature",
+      "clip": [
+        "2",
+        1
+      ]
+    },
+    "_meta": {
+      "title": "Pass2 Negative"
+    }
+  },
+  "25": {
+    "class_type": "DifferentialDiffusion",
+    "inputs": {
+      "model": [
+        "2",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Pass2 DifferentialDiffusion (LoRA)"
+    }
+  },
+  "26": {
+    "class_type": "InpaintModelConditioning",
+    "inputs": {
+      "positive": [
+        "23",
+        0
+      ],
+      "negative": [
+        "24",
+        0
+      ],
+      "vae": [
+        "1",
+        2
+      ],
+      "pixels": [
+        "22",
+        0
+      ],
+      "mask": [
+        "21",
+        0
+      ],
+      "noise_mask": true
+    },
+    "_meta": {
+      "title": "Pass2 InpaintModelConditioning"
+    }
+  },
+  "27": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "25",
+        0
+      ],
+      "positive": [
+        "26",
+        0
+      ],
+      "negative": [
+        "26",
+        1
+      ],
+      "latent_image": [
+        "26",
+        2
+      ],
+      "seed": 123456789,
+      "steps": 28,
+      "cfg": 6.5,
+      "sampler_name": "dpmpp_2m",
+      "scheduler": "karras",
+      "denoise": 0.62
+    },
+    "_meta": {
+      "title": "Pass2 KSampler (正解側付与 denoise=0.62)"
+    }
+  },
+  "28": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "27",
+        0
+      ],
+      "vae": [
+        "1",
+        2
+      ]
+    },
+    "_meta": {
+      "title": "Pass2 VAEDecode"
+    }
+  },
+  "29": {
+    "class_type": "ImageCompositeMasked",
+    "inputs": {
+      "destination": [
+        "18",
+        0
+      ],
+      "source": [
+        "28",
+        0
+      ],
+      "x": 0,
+      "y": 0,
+      "resize_source": false,
+      "mask": [
+        "21",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Pass2 合成 (Pass1結果のマスク外を無劣化維持)"
+    }
+  },
+  "30": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "29",
+        0
+      ],
+      "filename_prefix": "maniol_braid_pass2_final"
+    },
+    "_meta": {
+      "title": "Save Pass2 (最終出力)"
+    }
+  }
+}
