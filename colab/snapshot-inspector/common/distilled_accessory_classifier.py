@@ -47,6 +47,21 @@ def _crop_upper_region(img: Image.Image, height_ratio: float = 0.55, width_ratio
     return img.crop((x0, 0, min(w, x0 + crop_w), min(h, crop_h)))
 
 
+def _crop_mid_region(
+    img: Image.Image,
+    y_start_ratio: float = 0.20,
+    y_end_ratio: float = 0.75,
+    width_ratio: float = 0.90,
+) -> Image.Image:
+    """Deterministic mid-torso / upper-arm band crop (targets armbands & sleeves)."""
+    w, h = img.size
+    y0 = max(0, int(round(h * y_start_ratio)))
+    y1 = min(h, max(y0 + 32, int(round(h * y_end_ratio))))
+    crop_w = max(32, int(round(w * width_ratio)))
+    x0 = max(0, (w - crop_w) // 2)
+    return img.crop((x0, y0, min(w, x0 + crop_w), y1))
+
+
 def _compute_file_md5(file_path: str) -> str:
     return hashlib.md5(Path(file_path).read_bytes()).hexdigest()
 
@@ -57,27 +72,39 @@ def extract_or_load_multiscale_dino_features(
     cache_npz_path: str,
     upper_height_ratio: float = 0.55,
     upper_width_ratio: float = 0.85,
+    mid_y_start_ratio: float = 0.20,
+    mid_y_end_ratio: float = 0.75,
+    mid_width_ratio: float = 0.90,
     progress_every: int = 100,
 ) -> dict[str, np.ndarray]:
     """
     全画像に対して:
       1) 全体画像の DINOv2 空間特徴 (cls, lr_diff, tb_diff)
-      2) 上半身・頭部ズームクロップの DINOv2 空間特徴 (cls, lr_diff, tb_diff)
+      2) 上半身・頭部ズームクロップ (0%〜55%) の DINOv2 空間特徴（髪留め・三つ編み特化）
+      3) 胴体・上腕帯クロップ (20%〜75%) の DINOv2 空間特徴（腕飾り・袖特化）
     を抽出し、md5 キーの npz キャッシュに保存・再利用する。
+    既存の 2 スケールキャッシュがある場合は full/upper を再利用し mid のみ差分抽出する。
     """
     cache_path = Path(cache_npz_path)
     cache_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # 既存キャッシュを md5 -> index マップとして読み込み
+    all_keys = (
+        "full_cls", "full_lr", "full_tb",
+        "upper_cls", "upper_lr", "upper_tb",
+        "mid_cls", "mid_lr", "mid_tb",
+    )
+    base_keys = ("full_cls", "full_lr", "full_tb", "upper_cls", "upper_lr", "upper_tb")
+
+    # 既存キャッシュを読み込み（旧 6 キーのみの場合は partial として保持し mid のみ追加抽出）
     cached_by_md5: dict[str, dict[str, np.ndarray]] = {}
     if cache_path.is_file():
         with np.load(cache_path, allow_pickle=False) as d:
             c_md5s = d["md5s"]
-            keys = ("full_cls", "full_lr", "full_tb", "upper_cls", "upper_lr", "upper_tb")
-            arrays = {k: d[k] for k in keys if k in d}
-            if len(arrays) == len(keys):
+            present_keys = [k for k in all_keys if k in d]
+            if all(k in present_keys for k in base_keys):
+                arrays = {k: d[k] for k in present_keys}
                 for i, m in enumerate(c_md5s):
-                    cached_by_md5[str(m)] = {k: arrays[k][i] for k in keys}
+                    cached_by_md5[str(m)] = {k: arrays[k][i] for k in present_keys}
 
     work_md5s: list[str] = []
     work_paths: list[str] = []
@@ -87,58 +114,65 @@ def extract_or_load_multiscale_dino_features(
         work_md5s.append(m)
         work_paths.append(fpath)
 
-    missing_indices = [i for i, m in enumerate(work_md5s) if m not in cached_by_md5]
+    need_indices = [
+        i for i, m in enumerate(work_md5s)
+        if (m not in cached_by_md5) or (not all(k in cached_by_md5[m] for k in all_keys))
+    ]
     print(
-        f"DINOv2 マルチスケール特徴: 対象 {len(work_md5s)} 枚 | "
-        f"キャッシュ済み {len(work_md5s) - len(missing_indices)} 枚 | 新規抽出 {len(missing_indices)} 枚"
+        f"DINOv2 3スケール特徴 (full/upper/mid): 対象 {len(work_md5s)} 枚 | "
+        f"完全キャッシュ済み {len(work_md5s) - len(need_indices)} 枚 | 抽出/補完 {len(need_indices)} 枚"
     )
 
-    if missing_indices:
-        for done, idx in enumerate(missing_indices, start=1):
+    if need_indices:
+        for done, idx in enumerate(need_indices, start=1):
             fpath = work_paths[idx]
             m = work_md5s[idx]
+            entry = cached_by_md5.get(m, {})
+            need_full_upper = not all(k in entry for k in base_keys)
             with Image.open(fpath) as im:
                 rgb = im.convert("RGB")
-                upper = _crop_upper_region(
+                if need_full_upper:
+                    upper = _crop_upper_region(
+                        rgb,
+                        height_ratio=upper_height_ratio,
+                        width_ratio=upper_width_ratio,
+                    )
+                mid = _crop_mid_region(
                     rgb,
-                    height_ratio=upper_height_ratio,
-                    width_ratio=upper_width_ratio,
+                    y_start_ratio=mid_y_start_ratio,
+                    y_end_ratio=mid_y_end_ratio,
+                    width_ratio=mid_width_ratio,
                 )
-            f_sp = dinov2_embedder.embed_spatial(rgb)
-            u_sp = dinov2_embedder.embed_spatial(upper)
-            cached_by_md5[m] = {
-                "full_cls": np.asarray(f_sp["cls"], dtype=np.float32),
-                "full_lr": np.asarray(f_sp["lr_diff"], dtype=np.float32),
-                "full_tb": np.asarray(f_sp["tb_diff"], dtype=np.float32),
-                "upper_cls": np.asarray(u_sp["cls"], dtype=np.float32),
-                "upper_lr": np.asarray(u_sp["lr_diff"], dtype=np.float32),
-                "upper_tb": np.asarray(u_sp["tb_diff"], dtype=np.float32),
-            }
-            if progress_every and (done % progress_every == 0 or done == len(missing_indices)):
-                print(f"  抽出進捗: {done}/{len(missing_indices)} 枚")
+            if need_full_upper:
+                f_sp = dinov2_embedder.embed_spatial(rgb)
+                u_sp = dinov2_embedder.embed_spatial(upper)
+                entry["full_cls"] = np.asarray(f_sp["cls"], dtype=np.float32)
+                entry["full_lr"] = np.asarray(f_sp["lr_diff"], dtype=np.float32)
+                entry["full_tb"] = np.asarray(f_sp["tb_diff"], dtype=np.float32)
+                entry["upper_cls"] = np.asarray(u_sp["cls"], dtype=np.float32)
+                entry["upper_lr"] = np.asarray(u_sp["lr_diff"], dtype=np.float32)
+                entry["upper_tb"] = np.asarray(u_sp["tb_diff"], dtype=np.float32)
 
-        # マージ済みキャッシュ全体を保存
-        all_md5s = sorted(cached_by_md5.keys())
-        np.savez_compressed(
-            cache_path,
-            md5s=np.asarray(all_md5s),
-            full_cls=np.stack([cached_by_md5[m]["full_cls"] for m in all_md5s]),
-            full_lr=np.stack([cached_by_md5[m]["full_lr"] for m in all_md5s]),
-            full_tb=np.stack([cached_by_md5[m]["full_tb"] for m in all_md5s]),
-            upper_cls=np.stack([cached_by_md5[m]["upper_cls"] for m in all_md5s]),
-            upper_lr=np.stack([cached_by_md5[m]["upper_lr"] for m in all_md5s]),
-            upper_tb=np.stack([cached_by_md5[m]["upper_tb"] for m in all_md5s]),
-        )
+            m_sp = dinov2_embedder.embed_spatial(mid)
+            entry["mid_cls"] = np.asarray(m_sp["cls"], dtype=np.float32)
+            entry["mid_lr"] = np.asarray(m_sp["lr_diff"], dtype=np.float32)
+            entry["mid_tb"] = np.asarray(m_sp["tb_diff"], dtype=np.float32)
+            cached_by_md5[m] = entry
 
-    return {
-        "md5s": np.asarray(work_md5s),
-        "full_cls": np.stack([cached_by_md5[m]["full_cls"] for m in work_md5s]),
-        "full_lr": np.stack([cached_by_md5[m]["full_lr"] for m in work_md5s]),
-        "full_tb": np.stack([cached_by_md5[m]["full_tb"] for m in work_md5s]),
-        "upper_cls": np.stack([cached_by_md5[m]["upper_cls"] for m in work_md5s]),
-        "upper_lr": np.stack([cached_by_md5[m]["upper_lr"] for m in work_md5s]),
-        "upper_tb": np.stack([cached_by_md5[m]["upper_tb"] for m in work_md5s]),
-    }
+            if progress_every and (done % progress_every == 0 or done == len(need_indices)):
+                print(f"  抽出進捗: {done}/{len(need_indices)} 枚")
+
+        # 9 キーすべて揃ったエントリを保存
+        complete_md5s = sorted(m for m, e in cached_by_md5.items() if all(k in e for k in all_keys))
+        save_dict = {"md5s": np.asarray(complete_md5s)}
+        for k in all_keys:
+            save_dict[k] = np.stack([cached_by_md5[m][k] for m in complete_md5s])
+        np.savez_compressed(cache_path, **save_dict)
+
+    out = {"md5s": np.asarray(work_md5s)}
+    for k in all_keys:
+        out[k] = np.stack([cached_by_md5[m][k] for m in work_md5s])
+    return out
 
 
 def _l2_normalize_rows(arr: np.ndarray) -> np.ndarray:
@@ -151,10 +185,11 @@ def build_distilled_feature_matrix(
     orientations: list[str] | pd.Series,
     orientation_vocab: list[str] | None = None,
     upper_weight: float = 1.25,
+    mid_weight: float = 1.25,
     orientation_weight: float = 0.0,
 ) -> tuple[np.ndarray, list[str]]:
     """
-    L2 正規化した全体＋上半身 DINOv2 空間ブロックを連結して特徴行列を作る。
+    L2 正規化した全体＋上半身(0-55%)＋胴体上腕帯(20-75%)の DINOv2 空間ブロックを連結して特徴行列を作る。
     orientation_weight > 0 の場合のみ向き One-Hot を付与する（デフォルト 0.0 = 純粋視覚特徴のみ）。
     """
     ori_list = [str(o) for o in orientations]
@@ -169,6 +204,14 @@ def build_distilled_feature_matrix(
         _l2_normalize_rows(feat_pack["upper_lr"]) * (upper_weight * 0.90),
         _l2_normalize_rows(feat_pack["upper_tb"]) * (upper_weight * 0.50),
     ]
+    if "mid_cls" in feat_pack and mid_weight > 0.0:
+        blocks.extend(
+            [
+                _l2_normalize_rows(feat_pack["mid_cls"]) * mid_weight,
+                _l2_normalize_rows(feat_pack["mid_lr"]) * (mid_weight * 0.90),
+                _l2_normalize_rows(feat_pack["mid_tb"]) * (mid_weight * 0.50),
+            ]
+        )
     if orientation_weight > 0.0 and orientation_vocab:
         ori_to_idx = {o: i for i, o in enumerate(orientation_vocab)}
         ori_ohe = np.zeros((len(ori_list), len(orientation_vocab)), dtype=np.float32)
