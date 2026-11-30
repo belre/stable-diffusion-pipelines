@@ -633,6 +633,10 @@ def export_vlm_accessory_review_html(
         combined_notes = f"[三つ編み位置] {braid_desc} / {notes_text}" if braid_desc else notes_text
         red_tie = str(getattr(r, "braid_right_red_tie", "") or "")
         tie_str = f", tie={red_tie}" if red_tie else ""
+        p_arm_val = getattr(r, "p_armband_ok", None)
+        p_braid_val = getattr(r, "p_braid_ok", None)
+        init_arm_ok = (float(p_arm_val) >= 0.5) if (p_arm_val is not None and p_arm_val == p_arm_val) else bool(getattr(r, "armband_ok", False))
+        init_braid_ok = (float(p_braid_val) >= 0.5) if (p_braid_val is not None and p_braid_val == p_braid_val) else bool(getattr(r, "braid_ok", False))
         cards.append(
             {
                 "id": idx,
@@ -640,6 +644,8 @@ def export_vlm_accessory_review_html(
                 "file_path": str(r.file_path),
                 "leaf": str(r.leaf_path),
                 "ori": str(r.orientation),
+                "arm_ok": init_arm_ok,
+                "braid_ok": init_braid_ok,
                 "pass_all": bool(r.pass_all),
                 "pass_core": bool(r.pass_core),
                 "reasons": str(r.ng_reasons or ""),
@@ -661,31 +667,39 @@ def export_vlm_accessory_review_html(
 <meta charset="utf-8" />
 <title>{safe_title}</title>
 <style>
-  :root {{ --bg:#12141a; --card:#1b1f29; --fg:#e8ecf2; --muted:#9aa5b5; --ok:#4cd97b; --ng:#ff6b6b; --border:#2b3242; }}
+  :root {{ --bg:#12141a; --card:#1b1f29; --fg:#e8ecf2; --muted:#9aa5b5; --ok:#4cd97b; --ng:#ff6b6b; --cyan:#58a6ff; --amber:#f0b429; --border:#2b3242; }}
   * {{ box-sizing:border-box; }}
   body {{ margin:0; font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:var(--bg); color:var(--fg); }}
-  header {{ position:sticky; top:0; z-index:20; background:#161922ee; border-bottom:1px solid var(--border); padding:12px 18px; display:flex; flex-wrap:wrap; gap:10px; align-items:center; }}
-  header h1 {{ font-size:16px; margin:0; }}
-  select, input, button {{ background:#0f1117; color:var(--fg); border:1px solid var(--border); border-radius:6px; padding:6px 10px; font-size:13px; }}
+  header {{ position:sticky; top:0; z-index:20; background:#161922ee; border-bottom:1px solid var(--border); padding:10px 16px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; }}
+  header h1 {{ font-size:15px; margin:0 6px 0 0; }}
+  select, input, button {{ background:#0f1117; color:var(--fg); border:1px solid var(--border); border-radius:6px; padding:5px 9px; font-size:12.5px; }}
   button {{ cursor:pointer; font-weight:600; }}
   button.dl {{ background:#1f6feb; border-color:#388bfd; color:#fff; }}
   button.dl:hover {{ background:#388bfd; }}
-  .stats {{ margin-left:auto; font-size:12px; color:var(--muted); }}
-  .grid {{ display:grid; grid-template-columns:repeat(auto-fill, minmax(270px, 1fr)); gap:14px; padding:16px; }}
+  button.dl2 {{ background:#238636; border-color:#2ea043; color:#fff; }}
+  button.dl2:hover {{ background:#2ea043; }}
+  .stats {{ width:100%; font-size:12px; color:var(--muted); margin-top:2px; }}
+  .grid {{ display:grid; grid-template-columns:repeat(auto-fill, minmax(275px, 1fr)); gap:14px; padding:16px; }}
   .card {{ background:var(--card); border:2px solid var(--border); border-radius:10px; overflow:hidden; display:flex; flex-direction:column; }}
-  .card.confirmed {{ border-color:#2ea04388; }}
-  .card.changed {{ box-shadow:0 0 0 2px #f2cc60aa; }}
+  .card.b-both_ok {{ border-color:#2ea043aa; }}
+  .card.b-fix_braid_only {{ border-color:#58a6ffaa; }}
+  .card.b-fix_armband_only {{ border-color:#f0b429aa; }}
+  .card.changed {{ box-shadow:0 0 0 2px #f2cc60cc; }}
   .thumb {{ position:relative; aspect-ratio:3/4; background:#0b0d12; cursor:zoom-in; }}
   .thumb img {{ width:100%; height:100%; object-fit:contain; }}
   .badge {{ position:absolute; top:8px; left:8px; padding:2px 7px; border-radius:4px; font-size:11px; font-weight:700; }}
-  .badge.ok {{ background:var(--ok); color:#061a0e; }}
-  .badge.ng {{ background:var(--ng); color:#1a0a0a; }}
+  .badge.both_ok {{ background:var(--ok); color:#061a0e; }}
+  .badge.fix_braid_only {{ background:var(--cyan); color:#051324; }}
+  .badge.fix_armband_only {{ background:var(--amber); color:#1f1300; }}
+  .badge.both_ng {{ background:var(--ng); color:#1a0a0a; }}
   .meta {{ padding:10px; font-size:11.5px; line-height:1.45; color:var(--muted); word-break:break-all; flex:1; }}
   .meta b {{ color:var(--fg); }}
-  .actions {{ padding:8px 10px; border-top:1px solid var(--border); display:flex; gap:8px; }}
-  .actions button {{ flex:1; padding:6px 8px; font-size:12px; }}
-  .actions button.keep-on {{ background:#238636; border-color:#2ea043; color:#fff; }}
-  .actions button.drop-on {{ background:#da3633; border-color:#f85149; color:#fff; }}
+  .actions {{ padding:8px 10px; border-top:1px solid var(--border); display:flex; flex-direction:column; gap:6px; }}
+  .action-row {{ display:flex; align-items:center; gap:6px; }}
+  .action-lbl {{ width:52px; font-size:11.5px; color:var(--muted); font-weight:600; flex-shrink:0; }}
+  .action-row button {{ flex:1; padding:5px 6px; font-size:11.5px; }}
+  .action-row button.keep-on {{ background:#238636; border-color:#2ea043; color:#fff; }}
+  .action-row button.drop-on {{ background:#da3633; border-color:#f85149; color:#fff; }}
   .modal {{ position:fixed; inset:0; background:#000000dd; display:none; align-items:center; justify-content:center; z-index:50; }}
   .modal.open {{ display:flex; }}
   .modal img {{ max-width:90vw; max-height:86vh; object-fit:contain; }}
@@ -694,57 +708,123 @@ def export_vlm_accessory_review_html(
 <body>
 <header>
   <h1>{safe_title}</h1>
-  <select id="statusF">
-    <option value="all">すべて</option>
-    <option value="pass_all">VLM PASS のみ</option>
-    <option value="confirmed">確定 PASS のみ</option>
-    <option value="ng">VLM NG のみ</option>
+  <select id="oriF"><option value="all">向き: すべて</option></select>
+  <select id="armF">
+    <option value="all">腕飾り: すべて</option>
+    <option value="ok">腕飾り: OK のみ</option>
+    <option value="ng">腕飾り: NG のみ</option>
   </select>
-  <input id="qBox" type="text" placeholder="理由/向き/メモで検索 (例: missing_red_tie)" size="34" />
-  <button class="dl" id="dlBtn">📥 確定 PASS CSV を保存</button>
-  <span class="stats" id="st"></span>
+  <select id="braidF">
+    <option value="all">髪留め: すべて</option>
+    <option value="ok">髪留め: OK のみ</option>
+    <option value="ng">髪留め: NG のみ</option>
+  </select>
+  <select id="bucketF">
+    <option value="all">バケット: すべて</option>
+    <option value="both_ok">両方 OK (both_ok)</option>
+    <option value="fix_braid_only">髪留めのみ補修 (fix_braid_only)</option>
+    <option value="fix_armband_only">腕飾りのみ補修 (fix_armband_only)</option>
+    <option value="both_ng">両方 NG (both_ng)</option>
+    <option value="changed">手動変更ありのみ</option>
+  </select>
+  <input id="qBox" type="text" placeholder="ファイル名/理由/メモで検索" size="24" />
+  <button class="dl" id="dlAllBtn">📥 全件確定 CSV</button>
+  <button class="dl2" id="dlPassBtn">📥 両方 OK のみ CSV</button>
+  <div class="stats" id="st"></div>
 </header>
 <main class="grid" id="grid"></main>
 <div class="modal" id="modal"><img id="mImg" src="" /></div>
 <script>
 const DATA = {data_json};
-const CONFIRMED = new Map(DATA.map(d => [d.id, !!d.pass_all]));
+const ARM_OK = new Map(DATA.map(d => [d.id, !!d.arm_ok]));
+const BRAID_OK = new Map(DATA.map(d => [d.id, !!d.braid_ok]));
+
 const grid = document.getElementById("grid");
-const statusF = document.getElementById("statusF");
+const oriF = document.getElementById("oriF");
+const armF = document.getElementById("armF");
+const braidF = document.getElementById("braidF");
+const bucketF = document.getElementById("bucketF");
 const qBox = document.getElementById("qBox");
 const st = document.getElementById("st");
 const modal = document.getElementById("modal");
 const mImg = document.getElementById("mImg");
-const dlBtn = document.getElementById("dlBtn");
+const dlAllBtn = document.getElementById("dlAllBtn");
+const dlPassBtn = document.getElementById("dlPassBtn");
+
+// 向きプルダウンを自動生成
+for (const ori of [...new Set(DATA.map(d => d.ori))].sort()) {{
+  const opt = document.createElement("option");
+  opt.value = ori;
+  opt.textContent = `向き: ${{ori}}`;
+  oriF.appendChild(opt);
+}}
+
+function getBucket(a, b) {{
+  if (a && b) return "both_ok";
+  if (a && !b) return "fix_braid_only";
+  if (!a && b) return "fix_armband_only";
+  return "both_ng";
+}}
+
+const BUCKET_LABEL = {{
+  both_ok: "両方 OK",
+  fix_braid_only: "髪留め補修",
+  fix_armband_only: "腕飾り補修",
+  both_ng: "両方 NG",
+}};
 
 function updateStats(shownCount) {{
-  let okCnt = 0;
-  for (const v of CONFIRMED.values()) if (v) okCnt++;
-  st.textContent = `表示: ${{shownCount}} / ${{DATA.length}} 枚 | 確定 PASS: ${{okCnt}} 枚`;
+  const c = {{ both_ok: 0, fix_braid_only: 0, fix_armband_only: 0, both_ng: 0 }};
+  let armOk = 0, braidOk = 0, changed = 0;
+  for (const d of DATA) {{
+    const a = ARM_OK.get(d.id);
+    const b = BRAID_OK.get(d.id);
+    if (a) armOk++;
+    if (b) braidOk++;
+    if (a !== !!d.arm_ok || b !== !!d.braid_ok) changed++;
+    c[getBucket(a, b)]++;
+  }}
+  st.textContent =
+    `表示: ${{shownCount}} / ${{DATA.length}} 枚 | ` +
+    `腕OK: ${{armOk}} / 髪留めOK: ${{braidOk}} | ` +
+    `両方OK: ${{c.both_ok}} / 髪留め補修: ${{c.fix_braid_only}} / 腕補修: ${{c.fix_armband_only}} / 両方NG: ${{c.both_ng}}` +
+    (changed ? ` | 手動変更: ${{changed}} 件` : "");
 }}
 
 function render() {{
-  const sf = statusF.value;
+  const ofv = oriF.value;
+  const afv = armF.value;
+  const bfv = braidF.value;
+  const kfv = bucketF.value;
   const q = qBox.value.trim().toLowerCase();
   const list = DATA.filter(d => {{
-    const isConf = CONFIRMED.get(d.id);
-    if (sf === "pass_all" && !d.pass_all) return false;
-    if (sf === "confirmed" && !isConf) return false;
-    if (sf === "ng" && d.pass_all) return false;
+    const a = ARM_OK.get(d.id);
+    const b = BRAID_OK.get(d.id);
+    const bk = getBucket(a, b);
+    const chg = (a !== !!d.arm_ok) || (b !== !!d.braid_ok);
+    if (ofv !== "all" && d.ori !== ofv) return false;
+    if (afv === "ok" && !a) return false;
+    if (afv === "ng" && a) return false;
+    if (bfv === "ok" && !b) return false;
+    if (bfv === "ng" && b) return false;
+    if (kfv === "changed" && !chg) return false;
+    if (kfv !== "all" && kfv !== "changed" && bk !== kfv) return false;
     if (q && !`${{d.file_name}} ${{d.leaf}} ${{d.ori}} ${{d.reasons}} ${{d.notes}}`.toLowerCase().includes(q)) return false;
     return true;
   }});
   updateStats(list.length);
   grid.innerHTML = "";
   for (const d of list) {{
-    const isConf = CONFIRMED.get(d.id);
-    const changed = isConf !== !!d.pass_all;
+    const a = ARM_OK.get(d.id);
+    const b = BRAID_OK.get(d.id);
+    const bk = getBucket(a, b);
+    const chg = (a !== !!d.arm_ok) || (b !== !!d.braid_ok);
     const card = document.createElement("div");
-    card.className = `card ${{isConf ? "confirmed" : ""}} ${{changed ? "changed" : ""}}`;
+    card.className = `card b-${{bk}} ${{chg ? "changed" : ""}}`;
     card.innerHTML = `
       <div class="thumb">
         <img src="${{d.img}}" loading="lazy" />
-        <span class="badge ${{d.pass_all ? "ok" : "ng"}}">VLM: ${{d.pass_all ? "PASS" : "NG"}}</span>
+        <span class="badge ${{bk}}">${{BUCKET_LABEL[bk]}}</span>
       </div>
       <div class="meta">
         <b>${{d.file_name}}</b><br/>
@@ -754,13 +834,23 @@ function render() {{
         ${{d.reasons ? `<span style="color:#ff8a8a">${{d.reasons}}</span>` : ""}}
       </div>
       <div class="actions">
-        <button class="btn-keep ${{isConf ? "keep-on" : ""}}">✅ 採用</button>
-        <button class="btn-drop ${{!isConf ? "drop-on" : ""}}">❌ 除外</button>
+        <div class="action-row">
+          <span class="action-lbl">腕飾り</span>
+          <button class="arm-ok ${{a ? "keep-on" : ""}}">✅ OK</button>
+          <button class="arm-ng ${{!a ? "drop-on" : ""}}">❌ NG</button>
+        </div>
+        <div class="action-row">
+          <span class="action-lbl">髪留め</span>
+          <button class="br-ok ${{b ? "keep-on" : ""}}">✅ OK</button>
+          <button class="br-ng ${{!b ? "drop-on" : ""}}">❌ NG</button>
+        </div>
       </div>
     `;
     card.querySelector(".thumb").onclick = () => {{ mImg.src = d.img; modal.classList.add("open"); }};
-    card.querySelector(".btn-keep").onclick = () => {{ CONFIRMED.set(d.id, true); render(); }};
-    card.querySelector(".btn-drop").onclick = () => {{ CONFIRMED.set(d.id, false); render(); }};
+    card.querySelector(".arm-ok").onclick = () => {{ ARM_OK.set(d.id, true); render(); }};
+    card.querySelector(".arm-ng").onclick = () => {{ ARM_OK.set(d.id, false); render(); }};
+    card.querySelector(".br-ok").onclick = () => {{ BRAID_OK.set(d.id, true); render(); }};
+    card.querySelector(".br-ng").onclick = () => {{ BRAID_OK.set(d.id, false); render(); }};
     grid.appendChild(card);
   }}
 }}
@@ -770,23 +860,48 @@ function csvEsc(v) {{
   return /[",\\n\\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }}
 
-dlBtn.onclick = () => {{
-  const header = ["file_name", "file_path", "leaf_path", "orientation", "vlm_pass", "confirmed_pass"];
-  const lines = [header.join(",")];
-  for (const d of DATA) {{
-    const isConf = CONFIRMED.get(d.id);
-    if (!isConf) continue;
-    lines.push([d.file_name, d.file_path, d.leaf, d.ori, d.pass_all, isConf].map(csvEsc).join(","));
-  }}
-  const blob = new Blob(["\\uFEFF" + lines.join("\\r\\n")], {{ type: "text/csv;charset=utf-8;" }});
+function downloadCsv(rows, filename) {{
+  const blob = new Blob(["\\uFEFF" + rows.join("\\r\\n")], {{ type: "text/csv;charset=utf-8;" }});
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = "confirmed_pass.csv";
+  a.download = filename;
   a.click();
+}}
+
+dlAllBtn.onclick = () => {{
+  const header = [
+    "file_name", "file_path", "leaf_path", "orientation",
+    "pred_armband_ok", "pred_braid_ok",
+    "armband_ok", "braid_ok", "pass_core", "confirmed_bucket", "changed"
+  ];
+  const lines = [header.join(",")];
+  for (const d of DATA) {{
+    const a = ARM_OK.get(d.id);
+    const b = BRAID_OK.get(d.id);
+    const bk = getBucket(a, b);
+    const chg = (a !== !!d.arm_ok) || (b !== !!d.braid_ok);
+    lines.push([d.file_name, d.file_path, d.leaf, d.ori, d.arm_ok, d.braid_ok, a, b, (a && b), bk, chg].map(csvEsc).join(","));
+  }}
+  downloadCsv(lines, "confirmed_accessory_labels.csv");
+}};
+
+dlPassBtn.onclick = () => {{
+  const header = ["file_name", "file_path", "leaf_path", "orientation", "armband_ok", "braid_ok", "confirmed_pass"];
+  const lines = [header.join(",")];
+  for (const d of DATA) {{
+    const a = ARM_OK.get(d.id);
+    const b = BRAID_OK.get(d.id);
+    if (!(a && b)) continue;
+    lines.push([d.file_name, d.file_path, d.leaf, d.ori, a, b, true].map(csvEsc).join(","));
+  }}
+  downloadCsv(lines, "confirmed_pass.csv");
 }};
 
 modal.onclick = () => modal.classList.remove("open");
-statusF.onchange = render;
+oriF.onchange = render;
+armF.onchange = render;
+braidF.onchange = render;
+bucketF.onchange = render;
 qBox.oninput = render;
 render();
 </script>
