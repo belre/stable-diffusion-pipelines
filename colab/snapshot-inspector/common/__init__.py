@@ -44,6 +44,7 @@ from .braid_comfy_batch import (
     export_comfy_batch_comparison_html,
     export_comfy_batch_picker_html,
     run_braid_comfy_batch,
+    run_braid_re_add_batch,
     run_braid_re_erase_batch,
 )
 from .braid_inpaint_prep import (
@@ -239,6 +240,7 @@ __all__ = [
     "run_accessory_audit",
     "run_armband_yolo_audit",
     "run_braid_comfy_batch",
+    "run_braid_re_add_batch",
     "run_braid_re_erase_batch",
     "run_dataset_audit",
     "run_hybrid_accessory_audit",

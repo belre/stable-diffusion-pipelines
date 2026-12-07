@@ -575,6 +575,7 @@ def export_comfy_batch_picker_html(
                 "ori": str(getattr(r, "orientation", "")),
                 "seed": seed_s,
                 "orig_path": str(getattr(r, "orig_path", "")),
+                "pass1_path": str(getattr(r, "pass1_path", "")),
                 "final_path": fpath_final,
                 "decision": prev_decisions.get((fname, seed_s), "pending"),
                 "orig": _to_b64_jpeg(str(getattr(r, "orig_path", "")), max_side=max_side),
@@ -604,6 +605,7 @@ def export_comfy_batch_picker_html(
   .card {{ background:var(--panel); border:2px solid var(--border); border-radius:10px; padding:10px; transition:border-color .15s; }}
   .card.adopt {{ border-color:var(--ok); background:#14231b; }}
   .card.re_erase {{ border-color:#d29922; background:#261f12; }}
+  .card.re_add {{ border-color:#8957e5; background:#1e172b; }}
   .card.ng {{ border-color:var(--ng); opacity:0.62; }}
   .card.focused {{ box-shadow:0 0 0 2px #58a6ff; }}
   .top {{ display:flex; align-items:center; gap:8px; margin-bottom:8px; font-size:12px; }}
@@ -613,10 +615,11 @@ def export_comfy_batch_picker_html(
   .pane {{ background:#0b0d12; border-radius:6px; overflow:hidden; text-align:center; cursor:zoom-in; }}
   .pane span {{ display:block; font-size:10.5px; color:#8b949e; padding:3px 0; }}
   .pane img {{ width:100%; height:310px; object-fit:contain; display:block; }}
-  .actions {{ display:flex; gap:6px; margin-top:8px; }}
-  .actions button {{ flex:1; padding:6px; }}
+  .actions {{ display:flex; gap:5px; margin-top:8px; }}
+  .actions button {{ flex:1; padding:6px 4px; font-size:11.5px; }}
   .actions button.on-adopt {{ background:var(--ok); border-color:#4cd97b; color:#fff; }}
   .actions button.on-re_erase {{ background:#b08800; border-color:#f2cc60; color:#fff; }}
+  .actions button.on-re_add {{ background:#6e40c9; border-color:#a371f7; color:#fff; }}
   .actions button.on-ng {{ background:var(--ng); border-color:#ff6b6b; color:#fff; }}
   .modal {{ display:none; position:fixed; inset:0; background:#000000dd; z-index:50; align-items:center; justify-content:center; padding:20px; cursor:zoom-out; }}
   .modal.open {{ display:flex; }}
@@ -630,7 +633,8 @@ def export_comfy_batch_picker_html(
     <option value="all">すべて表示</option>
     <option value="pending">未確認のみ</option>
     <option value="adopt">採用のみ</option>
-    <option value="re_erase">再消去のみ</option>
+    <option value="re_erase">再消去のみ (Pass1やり直し)</option>
+    <option value="re_add">再付与のみ (Pass2やり直し)</option>
     <option value="ng">NG のみ</option>
   </select>
   <select id="oriFilter">
@@ -678,9 +682,10 @@ function persist() {{
 function updateStats() {{
   const ad = DATA.filter(d => d.decision === "adopt").length;
   const re = DATA.filter(d => d.decision === "re_erase").length;
+  const ra = DATA.filter(d => d.decision === "re_add").length;
   const ng = DATA.filter(d => d.decision === "ng").length;
-  const pd = DATA.length - ad - re - ng;
-  st.textContent = `計 ${{DATA.length}} 枚 | 採用: ${{ad}} / 再消去: ${{re}} / NG: ${{ng}} / 未確認: ${{pd}}（キー: O=採用 / R=再消去 / X=NG / ←→=移動）`;
+  const pd = DATA.length - ad - re - ra - ng;
+  st.textContent = `計 ${{DATA.length}} | 採用:${{ad}} / 再消去:${{re}} / 再付与:${{ra}} / NG:${{ng}} / 未:${{pd}}（O=採用 R=再消去 G=再付与 X=NG）`;
 }}
 
 function setDecision(idx, dec) {{
@@ -722,6 +727,7 @@ function render() {{
       <div class="actions">
         <button class="${{d.decision === "adopt" ? "on-adopt" : ""}}" data-act="adopt">✅ 採用 (O)</button>
         <button class="${{d.decision === "re_erase" ? "on-re_erase" : ""}}" data-act="re_erase">🔁 再消去 (R)</button>
+        <button class="${{d.decision === "re_add" ? "on-re_add" : ""}}" data-act="re_add">✨ 再付与 (G)</button>
         <button class="${{d.decision === "ng" ? "on-ng" : ""}}" data-act="ng">❌ NG (X)</button>
       </div>
     `;
@@ -730,6 +736,7 @@ function render() {{
     imgs[1].onclick = () => {{ modalImg.src = d.final; modal.classList.add("open"); }};
     el.querySelector('[data-act="adopt"]').onclick = () => {{ focusPos = pos; setDecision(idx, "adopt"); }};
     el.querySelector('[data-act="re_erase"]').onclick = () => {{ focusPos = pos; setDecision(idx, "re_erase"); }};
+    el.querySelector('[data-act="re_add"]').onclick = () => {{ focusPos = pos; setDecision(idx, "re_add"); }};
     el.querySelector('[data-act="ng"]').onclick = () => {{ focusPos = pos; setDecision(idx, "ng"); }};
     grid.appendChild(el);
   }});
@@ -751,10 +758,10 @@ function csvEsc(v) {{
 }}
 
 document.getElementById("dlBtn").onclick = () => {{
-  const cols = ["file_name", "orientation", "seed", "decision", "orig_path", "final_path"];
+  const cols = ["file_name", "orientation", "seed", "decision", "orig_path", "pass1_path", "final_path"];
   const lines = [cols.join(",")];
   for (const d of DATA) {{
-    lines.push([d.file_name, d.ori, d.seed, d.decision, d.orig_path, d.final_path].map(csvEsc).join(","));
+    lines.push([d.file_name, d.ori, d.seed, d.decision, d.orig_path, d.pass1_path, d.final_path].map(csvEsc).join(","));
   }}
   const blob = new Blob(["\\uFEFF" + lines.join("\\n")], {{ type: "text/csv;charset=utf-8;" }});
   const a = document.createElement("a");
@@ -775,6 +782,9 @@ window.addEventListener("keydown", (e) => {{
     if (focusPos < visibleIdx.length - 1) {{ focusPos++; render(); }}
   }} else if (k === "r") {{
     setDecision(visibleIdx[focusPos], "re_erase");
+    if (focusPos < visibleIdx.length - 1) {{ focusPos++; render(); }}
+  }} else if (k === "g") {{
+    setDecision(visibleIdx[focusPos], "re_add");
     if (focusPos < visibleIdx.length - 1) {{ focusPos++; render(); }}
   }} else if (k === "x") {{
     setDecision(visibleIdx[focusPos], "ng");
@@ -1039,5 +1049,109 @@ def run_braid_re_erase_batch(
     res_df = pd.DataFrame(rows)
     print(f"✅ 再消去バッチ完了: {len(res_df)} 枚 -> {re_dir}")
     return res_df
+
+
+def run_braid_re_add_batch(
+    adopted_csv: str,
+    prep_csv: str,
+    output_dir: str,
+    comfy_url: str = DEFAULT_COMFY_URL,
+    ckpt_name: str = DEFAULT_CKPT_NAME,
+    lora_name: str = DEFAULT_LORA_NAME,
+    lora_strength: float = 0.95,
+    pass2_denoise: float = 0.60,
+    pass2_steps: int = 28,
+    pass2_cfg: float = 6.5,
+    pass2_pos: str = DEFAULT_PASS2_POS,
+    pass2_neg: str = DEFAULT_PASS2_NEG,
+    work_size: int = 768,
+    context_mult: float = 3.2,
+    seeds: list[int] | None = None,
+) -> pd.DataFrame:
+    """
+    選別 UI で `decision == "re_add"` とした画像だけを対象に、
+    綺麗に消去できた Pass 1 結果 (`pass1_path`) をそのまま土台にして、
+    Pass 2（正解側三つ編み＋赤留め具）だけを別シードで複数回再生成する。
+    """
+    ad_df = pd.read_csv(adopted_csv)
+    target_df = ad_df[ad_df["decision"].astype(str).str.lower() == "re_add"].reset_index(drop=True)
+    if len(target_df) == 0:
+        print("ℹ️ decision == 're_add' の対象が 0 枚のためスキップしました。")
+        return pd.DataFrame()
+
+    prep_df = pd.read_csv(prep_csv)
+    prep_map = {str(r.file_name): r for r in prep_df.itertuples(index=False)}
+
+    out_root = Path(output_dir)
+    re_add_dir = out_root / "re_added"
+    re_add_dir.mkdir(parents=True, exist_ok=True)
+    seed_list = list(seeds) if seeds else [223456789, 323456789]
+
+    rows = []
+    total = len(target_df)
+    for idx, r in enumerate(target_df.itertuples(index=False), start=1):
+        fname = str(r.file_name)
+        ori = str(getattr(r, "orientation", ""))
+        pr = prep_map.get(fname)
+        if pr is None:
+            continue
+
+        # すでに消去済みの Pass1 画像を土台に使う（無ければ元画像）
+        p1_path = str(getattr(r, "pass1_path", ""))
+        if not p1_path or not Path(p1_path).is_file():
+            stem = Path(fname).stem
+            cand_p1 = out_root / "pass1_erased" / f"{stem}_p1.png"
+            p1_path = str(cand_p1) if cand_p1.is_file() else str(getattr(r, "orig_path", ""))
+        if not Path(p1_path).is_file():
+            continue
+
+        g_path = str(getattr(pr, "guided_path", ""))
+        m_path = str(getattr(pr, "mask_path", ""))
+        if not (Path(g_path).is_file() and Path(m_path).is_file()):
+            continue
+
+        p1_img = Image.open(p1_path).convert("RGB")
+        g_img = Image.open(g_path).convert("RGB")
+        m_img = Image.open(m_path).convert("L")
+        stem = Path(fname).stem
+
+        for sd in seed_list:
+            final_img, _, meta = _crop_upscale_inpaint_stitch(
+                base_img=p1_img,
+                guided_img=g_img,
+                mask_img=m_img,
+                comfy_url=comfy_url,
+                ckpt_name=ckpt_name,
+                positive=pass2_pos,
+                negative=pass2_neg,
+                seed=sd,
+                steps=pass2_steps,
+                cfg=pass2_cfg,
+                denoise=pass2_denoise,
+                lora_name=lora_name,
+                lora_strength=lora_strength,
+                work_size=work_size,
+                context_mult=context_mult,
+                tag="re_p2",
+            )
+            out_path = re_add_dir / f"{stem}_s{sd}.png"
+            final_img.save(out_path)
+            rows.append(
+                {
+                    "file_name": fname,
+                    "orientation": ori,
+                    "seed": sd,
+                    "orig_path": p1_path,
+                    "pass1_path": p1_path,
+                    "final_path": str(out_path),
+                    "zoom": meta.get("zoom", 0.0),
+                }
+            )
+        print(f"[{idx}/{total}] {fname} | Pass2 再付与完了 ({len(seed_list)} seeds)")
+
+    res_df = pd.DataFrame(rows)
+    print(f"✅ 再付与バッチ完了: {len(res_df)} 枚 -> {re_add_dir}")
+    return res_df
+
 
 
