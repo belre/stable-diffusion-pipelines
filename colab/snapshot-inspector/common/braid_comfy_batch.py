@@ -15,6 +15,7 @@ import base64
 import html as html_lib
 import io
 import json
+import shutil
 import time
 import urllib.parse
 import urllib.request
@@ -537,3 +538,506 @@ for (const d of DATA) {{
     out.write_text(html_doc, encoding="utf-8")
     print(f"🌐 ComfyUI Crop&Stitch 比較 HTML を生成しました: {out} ({len(cards)} 枚)")
     return str(out)
+
+
+def export_comfy_batch_picker_html(
+    batch_df: pd.DataFrame,
+    output_html: str,
+    existing_adopted_csv: str | None = None,
+    title: str = "Braid Inpaint 採用 / NG 選別 UI (動画・LoRA 素材収集)",
+    max_side: int = 560,
+) -> str:
+    """
+    ComfyUI 2パス Inpaint 結果（元画像 vs 最終出力）をブラウザ上で高速に
+    「採用 (adopt) / NG / 未確認」へ仕分けし、`adopted_braid_inpaint.csv` を書き出す HTML を生成する。
+    """
+    prev_decisions: dict[tuple[str, str], str] = {}
+    if existing_adopted_csv and Path(existing_adopted_csv).is_file():
+        try:
+            prev_df = pd.read_csv(existing_adopted_csv)
+            for r in prev_df.itertuples(index=False):
+                prev_decisions[(str(r.file_name), str(getattr(r, "seed", "")))] = str(getattr(r, "decision", "pending"))
+        except Exception:
+            pass
+
+    cards = []
+    for idx, r in enumerate(batch_df.itertuples(index=False)):
+        fname = str(r.file_name)
+        seed_s = str(getattr(r, "seed", ""))
+        fpath_final = str(r.final_path)
+        if not Path(fpath_final).is_file():
+            continue
+        cards.append(
+            {
+                "id": idx,
+                "key": f"{fname}__{seed_s}",
+                "file_name": fname,
+                "ori": str(getattr(r, "orientation", "")),
+                "seed": seed_s,
+                "orig_path": str(getattr(r, "orig_path", "")),
+                "final_path": fpath_final,
+                "decision": prev_decisions.get((fname, seed_s), "pending"),
+                "orig": _to_b64_jpeg(str(getattr(r, "orig_path", "")), max_side=max_side),
+                "final": _to_b64_jpeg(fpath_final, max_side=max_side),
+            }
+        )
+
+    oris = sorted({c["ori"] for c in cards if c["ori"]})
+    ori_opts = "".join(f'<option value="{html_lib.escape(o)}">{html_lib.escape(o)}</option>' for o in oris)
+    safe_title = html_lib.escape(title)
+    html_doc = f"""<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<title>{safe_title}</title>
+<style>
+  :root {{ --bg:#12141a; --panel:#1b1f29; --fg:#e8ecf2; --muted:#9aa5b5; --ok:#2ea043; --ng:#da3633; --border:#2b3242; }}
+  * {{ box-sizing:border-box; }}
+  body {{ margin:0; font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:var(--bg); color:var(--fg); }}
+  header {{ position:sticky; top:0; background:#161922ee; border-bottom:1px solid var(--border); padding:10px 14px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; z-index:20; backdrop-filter:blur(6px); }}
+  header b {{ font-size:14px; margin-right:6px; }}
+  select, button {{ background:#0f1117; color:var(--fg); border:1px solid var(--border); border-radius:6px; padding:5px 10px; font-size:12px; cursor:pointer; font-weight:600; }}
+  button:hover {{ border-color:#58a6ff; }}
+  button.primary {{ background:#1f6feb; border-color:#388bfd; color:#fff; }}
+  .stats {{ margin-left:auto; font-size:12px; color:var(--muted); }}
+  .grid {{ display:grid; grid-template-columns:repeat(auto-fill, minmax(460px, 1fr)); gap:12px; padding:14px; max-width:1560px; margin:0 auto; }}
+  .card {{ background:var(--panel); border:2px solid var(--border); border-radius:10px; padding:10px; transition:border-color .15s; }}
+  .card.adopt {{ border-color:var(--ok); background:#14231b; }}
+  .card.re_erase {{ border-color:#d29922; background:#261f12; }}
+  .card.ng {{ border-color:var(--ng); opacity:0.62; }}
+  .card.focused {{ box-shadow:0 0 0 2px #58a6ff; }}
+  .top {{ display:flex; align-items:center; gap:8px; margin-bottom:8px; font-size:12px; }}
+  .top .name {{ font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
+  .top .ori {{ color:var(--muted); font-size:11px; flex-shrink:0; }}
+  .pair {{ display:grid; grid-template-columns:1fr 1fr; gap:8px; }}
+  .pane {{ background:#0b0d12; border-radius:6px; overflow:hidden; text-align:center; cursor:zoom-in; }}
+  .pane span {{ display:block; font-size:10.5px; color:#8b949e; padding:3px 0; }}
+  .pane img {{ width:100%; height:310px; object-fit:contain; display:block; }}
+  .actions {{ display:flex; gap:6px; margin-top:8px; }}
+  .actions button {{ flex:1; padding:6px; }}
+  .actions button.on-adopt {{ background:var(--ok); border-color:#4cd97b; color:#fff; }}
+  .actions button.on-re_erase {{ background:#b08800; border-color:#f2cc60; color:#fff; }}
+  .actions button.on-ng {{ background:var(--ng); border-color:#ff6b6b; color:#fff; }}
+  .modal {{ display:none; position:fixed; inset:0; background:#000000dd; z-index:50; align-items:center; justify-content:center; padding:20px; cursor:zoom-out; }}
+  .modal.open {{ display:flex; }}
+  .modal img {{ max-width:95vw; max-height:92vh; object-fit:contain; border-radius:8px; }}
+</style>
+</head>
+<body>
+<header>
+  <b>{safe_title}</b>
+  <select id="statusFilter">
+    <option value="all">すべて表示</option>
+    <option value="pending">未確認のみ</option>
+    <option value="adopt">採用のみ</option>
+    <option value="re_erase">再消去のみ</option>
+    <option value="ng">NG のみ</option>
+  </select>
+  <select id="oriFilter">
+    <option value="all">全向き</option>
+    {ori_opts}
+  </select>
+  <button id="adoptAllVisBtn">表示中をすべて採用</button>
+  <button class="primary" id="dlBtn">📥 adopted_braid_inpaint.csv を保存</button>
+  <span class="stats" id="st"></span>
+</header>
+<div class="grid" id="grid"></div>
+<div class="modal" id="modal"><img id="modalImg" /></div>
+<script>
+const STORAGE_KEY = "braid_inpaint_picker_v1";
+const DATA = {json.dumps(cards, ensure_ascii=False)};
+
+try {{
+  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{{}}");
+  for (const d of DATA) {{
+    if (saved[d.key]) d.decision = saved[d.key];
+  }}
+}} catch (e) {{}}
+
+const grid = document.getElementById("grid");
+const st = document.getElementById("st");
+const statusFilter = document.getElementById("statusFilter");
+const oriFilter = document.getElementById("oriFilter");
+const modal = document.getElementById("modal");
+const modalImg = document.getElementById("modalImg");
+modal.onclick = () => modal.classList.remove("open");
+
+let visibleIdx = [];
+let focusPos = 0;
+
+function persist() {{
+  try {{
+    const map = {{}};
+    for (const d of DATA) {{
+      if (d.decision !== "pending") map[d.key] = d.decision;
+    }}
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
+  }} catch (e) {{}}
+}}
+
+function updateStats() {{
+  const ad = DATA.filter(d => d.decision === "adopt").length;
+  const re = DATA.filter(d => d.decision === "re_erase").length;
+  const ng = DATA.filter(d => d.decision === "ng").length;
+  const pd = DATA.length - ad - re - ng;
+  st.textContent = `計 ${{DATA.length}} 枚 | 採用: ${{ad}} / 再消去: ${{re}} / NG: ${{ng}} / 未確認: ${{pd}}（キー: O=採用 / R=再消去 / X=NG / ←→=移動）`;
+}}
+
+function setDecision(idx, dec) {{
+  DATA[idx].decision = DATA[idx].decision === dec ? "pending" : dec;
+  persist();
+  render();
+}}
+
+function render() {{
+  const sf = statusFilter.value;
+  const of = oriFilter.value;
+  visibleIdx = [];
+  grid.innerHTML = "";
+  DATA.forEach((d, idx) => {{
+    if (sf !== "all" && d.decision !== sf) return;
+    if (of !== "all" && d.ori !== of) return;
+    visibleIdx.push(idx);
+  }});
+  if (focusPos >= visibleIdx.length) focusPos = Math.max(0, visibleIdx.length - 1);
+
+  visibleIdx.forEach((idx, pos) => {{
+    const d = DATA[idx];
+    const el = document.createElement("div");
+    el.className = `card ${{d.decision}}${{pos === focusPos ? " focused" : ""}}`;
+    el.onclick = (e) => {{
+      if (e.target.tagName === "BUTTON" || e.target.tagName === "IMG") return;
+      focusPos = pos;
+      render();
+    }};
+    el.innerHTML = `
+      <div class="top">
+        <span class="name" title="${{d.file_name}}">${{d.file_name}}</span>
+        <span class="ori">${{d.ori}} | s=${{d.seed}}</span>
+      </div>
+      <div class="pair">
+        <div class="pane"><span>元画像 (クリック拡大)</span><img src="${{d.orig}}" loading="lazy"/></div>
+        <div class="pane"><span>Pass2 最終出力 (クリック拡大)</span><img src="${{d.final}}" loading="lazy"/></div>
+      </div>
+      <div class="actions">
+        <button class="${{d.decision === "adopt" ? "on-adopt" : ""}}" data-act="adopt">✅ 採用 (O)</button>
+        <button class="${{d.decision === "re_erase" ? "on-re_erase" : ""}}" data-act="re_erase">🔁 再消去 (R)</button>
+        <button class="${{d.decision === "ng" ? "on-ng" : ""}}" data-act="ng">❌ NG (X)</button>
+      </div>
+    `;
+    const imgs = el.querySelectorAll("img");
+    imgs[0].onclick = () => {{ modalImg.src = d.orig; modal.classList.add("open"); }};
+    imgs[1].onclick = () => {{ modalImg.src = d.final; modal.classList.add("open"); }};
+    el.querySelector('[data-act="adopt"]').onclick = () => {{ focusPos = pos; setDecision(idx, "adopt"); }};
+    el.querySelector('[data-act="re_erase"]').onclick = () => {{ focusPos = pos; setDecision(idx, "re_erase"); }};
+    el.querySelector('[data-act="ng"]').onclick = () => {{ focusPos = pos; setDecision(idx, "ng"); }};
+    grid.appendChild(el);
+  }});
+  updateStats();
+}}
+
+statusFilter.onchange = () => {{ focusPos = 0; render(); }};
+oriFilter.onchange = () => {{ focusPos = 0; render(); }};
+
+document.getElementById("adoptAllVisBtn").onclick = () => {{
+  for (const idx of visibleIdx) DATA[idx].decision = "adopt";
+  persist();
+  render();
+}};
+
+function csvEsc(v) {{
+  const s = String(v ?? "");
+  return /[",\\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}}
+
+document.getElementById("dlBtn").onclick = () => {{
+  const cols = ["file_name", "orientation", "seed", "decision", "orig_path", "final_path"];
+  const lines = [cols.join(",")];
+  for (const d of DATA) {{
+    lines.push([d.file_name, d.ori, d.seed, d.decision, d.orig_path, d.final_path].map(csvEsc).join(","));
+  }}
+  const blob = new Blob(["\\uFEFF" + lines.join("\\n")], {{ type: "text/csv;charset=utf-8;" }});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "adopted_braid_inpaint.csv";
+  a.click();
+}};
+
+window.addEventListener("keydown", (e) => {{
+  if (modal.classList.contains("open")) {{
+    if (e.key === "Escape") modal.classList.remove("open");
+    return;
+  }}
+  if (visibleIdx.length === 0) return;
+  const k = e.key.toLowerCase();
+  if (k === "o") {{
+    setDecision(visibleIdx[focusPos], "adopt");
+    if (focusPos < visibleIdx.length - 1) {{ focusPos++; render(); }}
+  }} else if (k === "r") {{
+    setDecision(visibleIdx[focusPos], "re_erase");
+    if (focusPos < visibleIdx.length - 1) {{ focusPos++; render(); }}
+  }} else if (k === "x") {{
+    setDecision(visibleIdx[focusPos], "ng");
+    if (focusPos < visibleIdx.length - 1) {{ focusPos++; render(); }}
+  }} else if (e.key === "ArrowRight" || k === "d") {{
+    focusPos = Math.min(visibleIdx.length - 1, focusPos + 1);
+    render();
+  }} else if (e.key === "ArrowLeft" || k === "a") {{
+    focusPos = Math.max(0, focusPos - 1);
+    render();
+  }}
+}});
+
+render();
+</script>
+</body>
+</html>
+"""
+    out = Path(output_html)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(html_doc, encoding="utf-8")
+    print(f"🗂️ 採用/NG 選別 HTML を生成しました: {out} ({len(cards)} 枚)")
+    return str(out)
+
+
+def export_adopted_video_keyframes(
+    adopted_csv: str,
+    export_dir: str,
+    confirmed_all_csv: str | None = None,
+    include_existing_buckets: tuple[str, ...] = ("both_ok", "hidden_arm_ok"),
+) -> pd.DataFrame:
+    """
+    選別 UI で `decision == "adopt"` とした髪飾り Inpaint 採用画像と、
+    既存の人間確定合格画像（`both_ok` / `hidden_arm_ok`）を向き別フォルダへ一括コピーし、
+    動画キーフレーム／次期 LoRA 学習にすぐ使える `video_keyframes_manifest.csv` を出力する。
+    """
+    out_root = Path(export_dir)
+    out_root.mkdir(parents=True, exist_ok=True)
+
+    rows = []
+    seen_stems: set[str] = set()
+
+    # 1. 髪飾り Inpaint 採用分を優先コピー
+    if adopted_csv and Path(adopted_csv).is_file():
+        ad_df = pd.read_csv(adopted_csv)
+        ad_df = ad_df[ad_df["decision"].astype(str).str.lower() == "adopt"].reset_index(drop=True)
+        for r in ad_df.itertuples(index=False):
+            src = Path(str(r.final_path))
+            if not src.is_file():
+                continue
+            ori = str(getattr(r, "orientation", "unknown")) or "unknown"
+            dst_dir = out_root / ori
+            dst_dir.mkdir(parents=True, exist_ok=True)
+            dst = dst_dir / f"repaired_{src.name}"
+            shutil.copy2(src, dst)
+            seen_stems.add(Path(str(r.file_name)).stem)
+            rows.append(
+                {
+                    "file_name": dst.name,
+                    "orig_file_name": str(r.file_name),
+                    "orientation": ori,
+                    "source": "braid_inpaint_adopted",
+                    "export_path": str(dst.resolve()),
+                }
+            )
+
+    # 2. 既存の人間確定合格分（both_ok / hidden_arm_ok）を合流
+    if confirmed_all_csv and Path(confirmed_all_csv).is_file() and include_existing_buckets:
+        cf_df = pd.read_csv(confirmed_all_csv)
+        bk_col = "confirmed_bucket" if "confirmed_bucket" in cf_df.columns else "repair_bucket"
+        ori_col = "orientation" if "orientation" in cf_df.columns else "label_orientation"
+        if bk_col in cf_df.columns:
+            clean_df = cf_df[cf_df[bk_col].isin(include_existing_buckets)].reset_index(drop=True)
+            for r in clean_df.itertuples(index=False):
+                fname = str(r.file_name)
+                if Path(fname).stem in seen_stems:
+                    continue
+                src = Path(str(r.file_path))
+                if not src.is_file():
+                    continue
+                ori = str(getattr(r, ori_col, "unknown")) or "unknown"
+                dst_dir = out_root / ori
+                dst_dir.mkdir(parents=True, exist_ok=True)
+                dst = dst_dir / src.name
+                shutil.copy2(src, dst)
+                seen_stems.add(Path(fname).stem)
+                rows.append(
+                    {
+                        "file_name": dst.name,
+                        "orig_file_name": fname,
+                        "orientation": ori,
+                        "source": str(getattr(r, bk_col)),
+                        "export_path": str(dst.resolve()),
+                    }
+                )
+
+    manifest_df = pd.DataFrame(rows)
+    manifest_path = out_root / "video_keyframes_manifest.csv"
+    manifest_df.to_csv(manifest_path, index=False, encoding="utf-8-sig")
+    print(f"✅ 動画・LoRA 素材フォルダ書き出し完了: {len(manifest_df)} 枚 -> {out_root}")
+    if len(manifest_df) > 0:
+        print(manifest_df.groupby(["orientation", "source"]).size().unstack(fill_value=0))
+    return manifest_df
+
+
+def run_braid_re_erase_batch(
+    adopted_csv: str,
+    output_dir: str,
+    erase_yolo_weights: str,
+    wholebody=None,
+    prep_csv: str | None = None,
+    comfy_url: str = DEFAULT_COMFY_URL,
+    ckpt_name: str = DEFAULT_CKPT_NAME,
+    pass1_denoise: float = 0.82,
+    pass1_steps: int = 28,
+    pass1_cfg: float = 6.0,
+    pass1_pos: str = DEFAULT_PASS1_POS,
+    pass1_neg: str = DEFAULT_PASS1_NEG,
+    yolo_conf: float = 0.15,
+    yolo_device: int | str = 0,
+    work_size: int = 768,
+    context_mult: float = 3.0,
+    seed: int = 987654321,
+) -> pd.DataFrame:
+    """
+    選別 UI で `decision == "re_erase"` とした画像だけを対象に、
+    すでに綺麗に生成された Pass 2（正解側三つ編み）を保持したまま、
+    反対側（左髪留め）を「より低閾値 YOLO (`conf=0.15`) ＋下方向 +28% 拡張丸カプセル＋Telea＋`denoise=0.82`」で再消去する。
+    """
+    import cv2
+    from PIL import ImageFilter
+    from ultralytics import YOLO
+    from .pose_variables import KP
+
+    ad_df = pd.read_csv(adopted_csv)
+    target_df = ad_df[ad_df["decision"].astype(str).str.lower() == "re_erase"].reset_index(drop=True)
+    if len(target_df) == 0:
+        print("ℹ️ decision == 're_erase' の対象が 0 枚のためスキップしました。")
+        return pd.DataFrame()
+
+    # 元々の erase_mask_path をフォールバック用に参照できるようマップ化
+    prep_mask_map: dict[str, str] = {}
+    if prep_csv and Path(prep_csv).is_file():
+        p_df = pd.read_csv(prep_csv)
+        for pr in p_df.itertuples(index=False):
+            em = str(getattr(pr, "erase_mask_path", ""))
+            if em and Path(em).is_file():
+                prep_mask_map[str(pr.file_name)] = em
+
+    yolo_model = YOLO(str(erase_yolo_weights))
+    out_root = Path(output_dir)
+    re_dir = out_root / "re_erased"
+    re_mask_dir = out_root / "re_erase_masks"
+    re_dir.mkdir(parents=True, exist_ok=True)
+    re_mask_dir.mkdir(parents=True, exist_ok=True)
+
+    rows = []
+    total = len(target_df)
+    for idx, r in enumerate(target_df.itertuples(index=False), start=1):
+        fname = str(r.file_name)
+        ori = str(getattr(r, "orientation", ""))
+        src_path = str(r.final_path)
+        if not Path(src_path).is_file():
+            continue
+
+        buf = np.fromfile(src_path, dtype=np.uint8)
+        img_bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+        if img_bgr is None:
+            continue
+        img_h, img_w = img_bgr.shape[:2]
+        base_img = Image.fromarray(cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB))
+
+        # 1. 再消去用マスクを作成（低閾値 YOLO ＋下方向 +28% 拡張丸カプセル）
+        res = yolo_model.predict(img_bgr, imgsz=640, conf=yolo_conf, device=yolo_device, verbose=False)[0]
+        boxes = res.boxes.xyxy.cpu().numpy() if (res.boxes is not None and len(res.boxes) > 0) else np.empty((0, 4))
+
+        mask_np = np.zeros((img_h, img_w), dtype=np.uint8)
+        if len(boxes) > 0:
+            for x1, y1, x2, y2 in boxes:
+                bw = max(6.0, float(x2 - x1))
+                bh = max(6.0, float(y2 - y1))
+                cx = int(round(0.5 * (x1 + x2)))
+                top_y = int(round(y1 - bh * 0.10))
+                bot_y = int(round(y2 + bh * 0.28))
+                thickness = max(16, int(round(bw * 1.38)))
+                r_cap = max(4, thickness // 2)
+                p1_y = min(bot_y, top_y + r_cap)
+                p2_y = max(p1_y, bot_y - r_cap)
+                cv2.line(mask_np, (cx, p1_y), (cx, p2_y), 255, thickness=thickness)
+            mask_source = f"yolo({len(boxes)})"
+        elif fname in prep_mask_map:
+            # 2回目 YOLO で消えかけの毛先が拾えない場合は、元の消去マスクを少し膨張＋下延長して再利用
+            old_m = np.array(Image.open(prep_mask_map[fname]).convert("L"), dtype=np.uint8)
+            old_bin = (old_m > 40).astype(np.uint8) * 255
+            k_dil = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19))
+            mask_np = cv2.dilate(old_bin, k_dil, iterations=1)
+            ys, xs = np.where(mask_np > 0)
+            if len(xs) > 0:
+                bh_old = int(ys.max() - ys.min())
+                shift = max(8, int(round(bh_old * 0.20)))
+                shifted = np.zeros_like(mask_np)
+                shifted[shift:, :] = mask_np[:-shift, :]
+                mask_np = cv2.bitwise_or(mask_np, shifted)
+            mask_source = "prev_mask_dilated"
+        else:
+            print(f"[{idx}/{total}] {fname}: 消去マスクを作成できなかったためスキップ")
+            continue
+
+        # 顔中心（両目・鼻・口）は安全ガードで除外
+        if wholebody is not None:
+            kps, scores = wholebody(img_bgr)
+            if kps is not None and len(kps) > 0:
+                kp, sc = kps[0], scores[0]
+                scale = 100.0
+                if sc[KP["right_ear"]] >= 0.25 and sc[KP["right_eye"]] >= 0.25:
+                    scale = float(np.hypot(kp[KP["right_ear"]][0] - kp[KP["right_eye"]][0], kp[KP["right_ear"]][1] - kp[KP["right_eye"]][1]))
+                for e_idx, r_mult in ((KP["left_eye"], 0.26), (KP["right_eye"], 0.26), (KP["nose"], 0.26)):
+                    if sc[e_idx] >= 0.25:
+                        cv2.circle(mask_np, (int(round(kp[e_idx][0])), int(round(kp[e_idx][1]))), max(8, int(round(scale * r_mult))), 0, -1)
+
+        telea_bgr = cv2.inpaint(img_bgr, mask_np, inpaintRadius=13, flags=cv2.INPAINT_TELEA)
+        telea_img = Image.fromarray(cv2.cvtColor(telea_bgr, cv2.COLOR_BGR2RGB))
+        mask_img = Image.fromarray(mask_np, mode="L").filter(ImageFilter.GaussianBlur(radius=6.0))
+
+        stem = Path(fname).stem
+        mask_img.save(re_mask_dir / f"{stem}_re_erase_mask.png")
+
+        # 2. ComfyUI Pass 1 のみ再実行（Pass 2 の正解側三つ編みは一切触らず保持）
+        cleaned_img, ran, meta = _crop_upscale_inpaint_stitch(
+            base_img=base_img,
+            guided_img=telea_img,
+            mask_img=mask_img,
+            comfy_url=comfy_url,
+            ckpt_name=ckpt_name,
+            positive=pass1_pos,
+            negative=pass1_neg,
+            seed=seed,
+            steps=pass1_steps,
+            cfg=pass1_cfg,
+            denoise=pass1_denoise,
+            lora_name=None,
+            work_size=work_size,
+            context_mult=context_mult,
+            tag="re_p1",
+        )
+        out_path = re_dir / f"{stem}_re_erased.png"
+        cleaned_img.save(out_path)
+
+        rows.append(
+            {
+                "file_name": fname,
+                "orientation": ori,
+                "seed": seed,
+                "orig_path": src_path,  # 再消去前の Pass2 画像を比較元にする
+                "final_path": str(out_path),
+                "mask_source": mask_source,
+                "zoom": meta.get("zoom", 0.0),
+            }
+        )
+        print(f"[{idx}/{total}] {fname} | 再消去完了 ({mask_source}, zoom={meta.get('zoom', '-')}x)")
+
+    res_df = pd.DataFrame(rows)
+    print(f"✅ 再消去バッチ完了: {len(res_df)} 枚 -> {re_dir}")
+    return res_df
+
+
