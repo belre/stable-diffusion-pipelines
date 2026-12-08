@@ -545,11 +545,13 @@ def export_comfy_batch_picker_html(
     output_html: str,
     existing_adopted_csv: str | None = None,
     title: str = "Braid Inpaint 採用 / NG 選別 UI (動画・LoRA 素材収集)",
+    download_csv_name: str = "adopted_braid_inpaint.csv",
+    storage_key: str = "braid_inpaint_picker_v1",
     max_side: int = 560,
 ) -> str:
     """
     ComfyUI 2パス Inpaint 結果（元画像 vs 最終出力）をブラウザ上で高速に
-    「採用 (adopt) / NG / 未確認」へ仕分けし、`adopted_braid_inpaint.csv` を書き出す HTML を生成する。
+    「採用 (adopt) / 再消去 (re_erase) / 再付与 (re_add) / NG」へ仕分けし、CSV を書き出す HTML を生成する。
     """
     prev_decisions: dict[tuple[str, str], str] = {}
     if existing_adopted_csv and Path(existing_adopted_csv).is_file():
@@ -586,6 +588,7 @@ def export_comfy_batch_picker_html(
     oris = sorted({c["ori"] for c in cards if c["ori"]})
     ori_opts = "".join(f'<option value="{html_lib.escape(o)}">{html_lib.escape(o)}</option>' for o in oris)
     safe_title = html_lib.escape(title)
+    safe_dl_name = html_lib.escape(download_csv_name)
     html_doc = f"""<!DOCTYPE html>
 <html lang="ja">
 <head>
@@ -642,13 +645,14 @@ def export_comfy_batch_picker_html(
     {ori_opts}
   </select>
   <button id="adoptAllVisBtn">表示中をすべて採用</button>
-  <button class="primary" id="dlBtn">📥 adopted_braid_inpaint.csv を保存</button>
+  <button class="primary" id="dlBtn">📥 {safe_dl_name} を保存</button>
   <span class="stats" id="st"></span>
 </header>
 <div class="grid" id="grid"></div>
 <div class="modal" id="modal"><img id="modalImg" /></div>
 <script>
-const STORAGE_KEY = "braid_inpaint_picker_v1";
+const STORAGE_KEY = {json.dumps(storage_key)};
+const DOWNLOAD_NAME = {json.dumps(download_csv_name)};
 const DATA = {json.dumps(cards, ensure_ascii=False)};
 
 try {{
@@ -766,7 +770,7 @@ document.getElementById("dlBtn").onclick = () => {{
   const blob = new Blob(["\\uFEFF" + lines.join("\\n")], {{ type: "text/csv;charset=utf-8;" }});
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = "adopted_braid_inpaint.csv";
+  a.download = DOWNLOAD_NAME;
   a.click();
 }};
 
