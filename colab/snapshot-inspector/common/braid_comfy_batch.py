@@ -1043,6 +1043,7 @@ def run_braid_re_erase_batch(
                 "orientation": ori,
                 "seed": seed,
                 "orig_path": src_path,  # 再消去前の Pass2 画像を比較元にする
+                "pass1_path": str(out_path),  # 再消去後そのまま Pass2 再付与の土台に使えるようにする
                 "final_path": str(out_path),
                 "mask_source": mask_source,
                 "zoom": meta.get("zoom", 0.0),
@@ -1074,7 +1075,7 @@ def run_braid_re_add_batch(
 ) -> pd.DataFrame:
     """
     選別 UI で `decision == "re_add"` とした画像だけを対象に、
-    綺麗に消去できた Pass 1 結果 (`pass1_path`) をそのまま土台にして、
+    綺麗に消去できた Pass 1 結果 (`pass1_path`、再消去 CSV 由来の場合は再消去済み `final_path`) を土台にして、
     Pass 2（正解側三つ編み＋赤留め具）だけを別シードで複数回再生成する。
     """
     ad_df = pd.read_csv(adopted_csv)
@@ -1100,12 +1101,16 @@ def run_braid_re_add_batch(
         if pr is None:
             continue
 
-        # すでに消去済みの Pass1 画像を土台に使う（無ければ元画像）
+        # すでに消去済みの画像（pass1_path または再消去済み final_path）を土台に使う
         p1_path = str(getattr(r, "pass1_path", ""))
-        if not p1_path or not Path(p1_path).is_file():
-            stem = Path(fname).stem
-            cand_p1 = out_root / "pass1_erased" / f"{stem}_p1.png"
-            p1_path = str(cand_p1) if cand_p1.is_file() else str(getattr(r, "orig_path", ""))
+        if p1_path == "nan" or not p1_path or not Path(p1_path).is_file():
+            fin_p = str(getattr(r, "final_path", ""))
+            if fin_p and "re_erased" in fin_p and Path(fin_p).is_file():
+                p1_path = fin_p
+            else:
+                stem = Path(fname).stem
+                cand_p1 = out_root / "pass1_erased" / f"{stem}_p1.png"
+                p1_path = str(cand_p1) if cand_p1.is_file() else str(getattr(r, "orig_path", ""))
         if not Path(p1_path).is_file():
             continue
 
