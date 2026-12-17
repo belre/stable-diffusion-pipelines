@@ -1,0 +1,42 @@
+name: braid_re_add
+label: "Pass 2: 再付与 (LoRAあり / Crop&Stitch)"
+stage_type: re_add
+api_json: braid_re_add.json
+output_node_id: "11"
+
+inputs:
+  base_source: pass1_or_current
+  mask_layer: add_mask
+  color_hint_layer: add_color_hint
+
+crop_stitch:
+  enabled: true
+  work_size: 768
+  context_mult: 3.2
+  min_crop_px: 256
+
+slots:
+  image: ["2", "image"]
+  mask: ["3", "image"]
+  ckpt_name: ["1", "ckpt_name"]
+  lora_name: ["20", "lora_name"]
+  lora_strength_model: ["20", "strength_model"]
+  lora_strength_clip: ["20", "strength_clip"]
+  positive: ["4", "text"]
+  negative: ["5", "text"]
+  seed: ["8", "seed"]
+  steps: ["8", "steps"]
+  cfg: ["8", "cfg"]
+  denoise: ["8", "denoise"]
+
+defaults:
+  ckpt_name: "anikawaxl_v4.safetensors"
+  lora_name: "maniol-elvish-v4.safetensors"
+  lora_strength: 0.95
+  denoise: 0.60
+  steps: 28
+  cfg: 6.5
+  seed: 223456789
+  num_seeds: 2
+  extra_positive: ""
+  extra_negative: ""

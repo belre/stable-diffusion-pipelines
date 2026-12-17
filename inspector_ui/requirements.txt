@@ -1,0 +1,8 @@
+fastapi>=0.111.0
+uvicorn[standard]>=0.30.0
+python-multipart>=0.0.9
+pyyaml>=6.0.1
+psd-tools>=1.9.30
+pillow>=10.0.0
+numpy>=1.24.0
+pandas>=2.0.0

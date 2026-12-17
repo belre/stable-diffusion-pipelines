@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Inspector WebUI — 監査・補修・PSD往復パイプライン</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Top Bar -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">Inspector WebUI</div>
+      <select id="projectSelect" class="select-lg" title="スナップショット（プロジェクト）選択"></select>
+      <button id="btnOpenImport" class="btn btn-primary">+ 新規スナップショット取込</button>
+    </div>
+    <div class="topbar-right">
+      <div id="comfyStatusPill" class="status-pill offline" title="ComfyUI 接続設定を開く">ComfyUI: 未確認</div>
+      <button id="btnOpenBatch" class="btn btn-accent">ComfyUI バッチ実行</button>
+      <button id="btnOpenExport" class="btn btn-secondary">最終書き出し</button>
+    </div>
+  </header>
+
+  <!-- Always-on Snapshot Monitoring Bar -->
+  <section id="monitorBar" class="monitor-bar">
+    <div class="stat-chip" data-status="all">全件 <strong id="cntAll">0</strong></div>
+    <div class="stat-chip st-auto" data-status="auto_adopted">監査OK <strong id="cntAuto">0</strong></div>
+    <div class="stat-chip st-pending" data-status="pending">未判定 <strong id="cntPending">0</strong></div>
+    <div class="stat-chip st-adopt" data-status="adopt">採用 <strong id="cntAdopt">0</strong></div>
+    <div class="stat-chip st-re-erase" data-status="re_erase">再消去 <strong id="cntReErase">0</strong></div>
+    <div class="stat-chip st-re-add" data-status="re_add">再付与 <strong id="cntReAdd">0</strong></div>
+    <div class="stat-chip st-manual" data-status="manual_needed">手動 <strong id="cntManual">0</strong></div>
+    <div class="stat-chip st-ng" data-status="ng">NG <strong id="cntNg">0</strong></div>
+  </section>
+
+  <!-- Active Job Banner -->
+  <section id="jobBanner" class="job-banner hidden">
+    <div class="job-banner-row">
+      <span id="jobBannerText">ジョブ実行中...</span>
+      <span id="jobBannerProgress">0 / 0</span>
+    </div>
+    <div class="progress-track"><div id="jobProgressFill" class="progress-fill"></div></div>
+  </section>
+
+  <!-- Main Workspace: Grid View & Detail Compare View -->
+  <main class="main-container">
+    <!-- GRID VIEW -->
+    <section id="gridView" class="view-section">
+      <div class="filter-bar">
+        <label class="toggle-chip">
+          <input type="checkbox" id="chkRepairOnly" checked />
+          <span>補修対象のみ表示</span>
+        </label>
+        <select id="fltStatus" class="select-md">
+          <option value="all">ステータス: すべて</option>
+          <option value="pending">未判定 (pending)</option>
+          <option value="adopt">採用 (adopt)</option>
+          <option value="re_erase">再消去 (re_erase)</option>
+          <option value="re_add">再付与 (re_add)</option>
+          <option value="manual_needed">手動 (manual_needed)</option>
+          <option value="ng">NG</option>
+          <option value="auto_adopted">監査OK (auto_adopted)</option>
+        </select>
+        <select id="fltFacing" class="select-md"><option value="all">向き (facing): すべて</option></select>
+        <select id="fltFraming" class="select-md"><option value="all">構図 (framing): すべて</option></select>
+        <select id="fltCamera" class="select-md"><option value="all">アングル: すべて</option></select>
+        <select id="fltRound" class="select-md">
+          <option value="">ラウンド: すべて</option>
+          <option value="1">Round 1+</option>
+          <option value="2">Round 2+</option>
+          <option value="3">Round 3+</option>
+        </select>
+        <label class="toggle-chip">
+          <input type="checkbox" id="chkManualOnly" />
+          <span>手動編集あり</span>
+        </label>
+        <input type="search" id="inpSearch" class="input-md" placeholder="ファイル名 / ID / メモ検索..." />
+        <button id="btnRefresh" class="btn btn-secondary">更新</button>
+      </div>
+
+      <div id="assetGrid" class="asset-grid"></div>
+      <div id="emptyState" class="empty-state hidden">
+        <h2>スナップショットが未選択、または該当アセットがありません</h2>
+        <p>右上の「+ 新規スナップショット取込」から CSV / フォルダまたは ZIP を取り込んで開始してください。</p>
+      </div>
+    </section>
+
+    <!-- DETAIL COMPARE VIEW (Pen-tablet optimized) -->
+    <section id="detailView" class="view-section hidden">
+      <div class="detail-topbar">
+        <button id="btnBackToGrid" class="btn btn-secondary btn-pen">← 一覧に戻る</button>
+        <div class="detail-meta">
+          <strong id="detFileName">-</strong>
+          <span id="detMetaBadges" class="meta-badges"></span>
+        </div>
+        <div class="detail-nav">
+          <label class="toggle-chip">
+            <input type="checkbox" id="chkAutoNext" checked />
+            <span>判定後に次へ</span>
+          </label>
+          <button id="btnPrevAsset" class="btn btn-secondary btn-pen">◀ 前へ</button>
+          <span id="detIndexLabel" class="index-label">0 / 0</span>
+          <button id="btnNextAsset" class="btn btn-secondary btn-pen">次へ ▶</button>
+        </div>
+      </div>
+
+      <div class="detail-body">
+        <!-- Left / Center: Comparison Stage -->
+        <div class="compare-stage">
+          <div class="compare-toolbar">
+            <div class="btn-group" id="compareModeGroup">
+              <button class="btn btn-tab active" data-mode="orig_vs_latest">元画像 vs 最新</button>
+              <button class="btn btn-tab" data-mode="pass1_vs_latest">Pass1 vs 最新</button>
+              <button class="btn btn-tab" data-mode="round1_vs_latest">Round1 vs 最新</button>
+              <button class="btn btn-tab" data-mode="multi_seed">複数シード比較</button>
+            </div>
+            <div class="overlay-controls">
+              <span class="label-sm">オーバーレイ確認:</span>
+              <button class="btn btn-chip" data-overlay="none">なし</button>
+              <button class="btn btn-chip" data-overlay="erase_mask">消去マスク</button>
+              <button class="btn btn-chip" data-overlay="erase_color_hint">消去ヒント</button>
+              <button class="btn btn-chip" data-overlay="add_mask">付与マスク</button>
+              <button class="btn btn-chip" data-overlay="add_color_hint">付与ヒント</button>
+              <input type="range" id="rngOverlayOpacity" min="0.1" max="1.0" step="0.05" value="0.55" title="オーバーレイ不透明度" />
+            </div>
+          </div>
+
+          <!-- Two-pane comparison -->
+          <div id="twoPaneCompare" class="two-pane">
+            <div class="pane">
+              <div class="pane-header" id="leftPaneLabel">元画像</div>
+              <div class="pane-img-wrap">
+                <img id="imgLeft" alt="Left comparison" />
+              </div>
+            </div>
+            <div class="pane">
+              <div class="pane-header" id="rightPaneLabel">最新リビジョン</div>
+              <div class="pane-img-wrap">
+                <img id="imgRight" alt="Right comparison" />
+                <img id="imgOverlay" class="overlay-img hidden" alt="Layer overlay" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Multi-seed gallery mode -->
+          <div id="multiSeedCompare" class="multi-seed-grid hidden"></div>
+
+          <!-- Revision Timeline -->
+          <div class="timeline-panel">
+            <div class="panel-title">リビジョン履歴（クリックで採用リビジョンを切替・ロールバック）</div>
+            <div id="revisionTimeline" class="revision-strip"></div>
+          </div>
+        </div>
+
+        <!-- Right Sidebar: PSD Round-Trip, Single Run, Metadata & Note -->
+        <aside class="detail-sidebar">
+          <div class="side-card">
+            <div class="side-card-head">
+              <h3>外部ペイント（Photocraft 等）PSD 往復</h3>
+              <button id="btnOpenPsdHelp" class="btn btn-sm btn-secondary">？ ヘルプ</button>
+            </div>
+            <p class="hint-text">実行前画像＋消去/付与マスク＋カラーヒントを 1 つの .psd でダウンロードし、加工後にそのままドロップして取り込みます。</p>
+            <button id="btnDownloadPsd" class="btn btn-primary btn-block btn-pen">⬇ 作業用 .psd をダウンロード</button>
+
+            <div id="psdDropZone" class="drop-zone">
+              <div class="drop-zone-title">⬆ 加工済み .psd をここにドロップ</div>
+              <div class="drop-zone-sub">またはクリックして .psd を選択（変更レイヤーのみ自動検出）</div>
+              <input type="file" id="inpPsdFile" accept=".psd" class="hidden" />
+            </div>
+            <div id="psdUploadFeedback" class="feedback-box hidden"></div>
+
+            <details class="sub-fallback">
+              <summary>うまくいかない時: 個別 PNG 差し替え（サブ画面）</summary>
+              <div class="png-slot-list">
+                <div class="png-slot"><span>消去マスク (erase_mask)</span><input type="file" data-layer="erase_mask" accept="image/*" /></div>
+                <div class="png-slot"><span>消去ヒント (erase_color_hint)</span><input type="file" data-layer="erase_color_hint" accept="image/*" /></div>
+                <div class="png-slot"><span>付与マスク (add_mask)</span><input type="file" data-layer="add_mask" accept="image/*" /></div>
+                <div class="png-slot"><span>付与ヒント (add_color_hint)</span><input type="file" data-layer="add_color_hint" accept="image/*" /></div>
+                <div class="png-slot"><span>完成画像 (manual_edit)</span><input type="file" data-layer="manual_edit" accept="image/*" /></div>
+              </div>
+            </details>
+          </div>
+
+          <div class="side-card">
+            <div class="side-card-head">
+              <h3>この 1 枚を ComfyUI で再実行</h3>
+            </div>
+            <div class="single-run-btns">
+              <button id="btnSingleReErase" class="btn btn-warn btn-pen">この 1 枚を再消去</button>
+              <button id="btnSingleReAdd" class="btn btn-accent btn-pen">この 1 枚を再付与</button>
+            </div>
+          </div>
+
+          <div class="side-card">
+            <div class="side-card-head">
+              <h3>メタデータ & メモ</h3>
+            </div>
+            <div class="meta-edit-grid">
+              <label>向き (facing)<input type="text" id="inpDetFacing" class="input-sm" /></label>
+              <label>構図 (framing)<input type="text" id="inpDetFraming" class="input-sm" /></label>
+              <label>アングル<input type="text" id="inpDetCamera" class="input-sm" /></label>
+            </div>
+            <textarea id="inpDetNote" rows="3" class="textarea-sm" placeholder="メモ（例: 左毛先の消し残し、PSDでマスク拡張済み）"></textarea>
+            <button id="btnSaveMeta" class="btn btn-secondary btn-block">メタデータ・メモを保存</button>
+          </div>
+        </aside>
+      </div>
+
+      <!-- Bottom Fixed Pen-Tablet 5-Choice Decision Bar -->
+      <div class="decision-dock">
+        <button class="btn-decision dec-adopt" data-decision="adopt">✓ 採用<span>(1)</span></button>
+        <button class="btn-decision dec-re-erase" data-decision="re_erase">↻ 再消去<span>(2)</span></button>
+        <button class="btn-decision dec-re-add" data-decision="re_add">✦ 再付与<span>(3)</span></button>
+        <button class="btn-decision dec-manual" data-decision="manual_needed">✎ 手動(.psd)<span>(4)</span></button>
+        <button class="btn-decision dec-ng" data-decision="ng">✕ NG<span>(5)</span></button>
+      </div>
+    </section>
+  </main>
+
+  <!-- MODAL: Import New Snapshot -->
+  <div id="modalImport" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>新規スナップショット取込（管理フォルダへコピー集約）</h2>
+        <button class="btn-close" data-close="modalImport">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-row-2">
+          <label>ベースキャラ名
+            <input type="text" id="impBaseChar" value="maniol-elvish" class="input-md" />
+          </label>
+          <label>スナップショット名（自動提案）
+            <div class="inline-row">
+              <input type="text" id="impProjName" placeholder="maniol-elvish-revision-001" class="input-md" />
+              <button id="btnSuggestName" class="btn btn-secondary">自動採番</button>
+            </div>
+          </label>
+        </div>
+
+        <div class="tab-bar">
+          <button class="btn btn-tab active" data-imp-tab="path">ローカル / サーバーパス指定</button>
+          <button class="btn btn-tab" data-imp-tab="zip">ZIP アップロード（リモート向け）</button>
+        </div>
+
+        <div id="impTabPath" class="imp-tab">
+          <label>データルートフォルダ（標準 CSV を自動検出）
+            <input type="text" id="impSourceDir" class="input-md" placeholder="/path/to/local_work/maniol-elvish" />
+          </label>
+          <details class="sub-fallback">
+            <summary>個別 CSV パスを明示指定（任意）</summary>
+            <label>confirmed_merged_all.csv<input type="text" id="impConfirmedCsv" class="input-md" /></label>
+            <label>braid_inpaint_prep.csv<input type="text" id="impPrepCsv" class="input-md" /></label>
+            <label>batch_results.csv<input type="text" id="impBatchCsv" class="input-md" /></label>
+            <label>adopted_*.csv<input type="text" id="impAdoptedCsv" class="input-md" /></label>
+          </details>
+          <button id="btnRunImportPath" class="btn btn-primary btn-block btn-pen">インポート実行</button>
+        </div>
+
+        <div id="impTabZip" class="imp-tab hidden">
+          <p class="hint-text">CSV と画像・マスク一式をまとめた .zip をアップロードすると、サーバー側で展開して管理フォルダへ集約します。</p>
+          <input type="file" id="impZipFile" accept=".zip" class="input-md" />
+          <button id="btnRunImportZip" class="btn btn-primary btn-block btn-pen">ZIP からインポート実行</button>
+        </div>
+        <div id="impFeedback" class="feedback-box hidden"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ComfyUI Batch & Connection Settings -->
+  <div id="modalBatch" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-head">
+        <h2>ComfyUI 動的テンプレート実行 & 接続設定</h2>
+        <button class="btn-close" data-close="modalBatch">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="comfy-conn-box">
+          <label>ComfyUI サーバー URL（ローカル / RunPod リモート両対応）
+            <div class="inline-row">
+              <input type="text" id="inpComfyUrl" class="input-md" placeholder="http://127.0.0.1:8188" />
+              <input type="password" id="inpComfyToken" class="input-sm" placeholder="任意: Bearer Token" />
+              <button id="btnSaveComfyUrl" class="btn btn-secondary">保存 & 疎通確認</button>
+            </div>
+          </label>
+          <div id="comfyConnMsg" class="hint-text"></div>
+        </div>
+
+        <div class="form-row-2">
+          <label>ワークフローテンプレート（templates/*.yaml）
+            <select id="selTemplate" class="select-md"></select>
+          </label>
+          <label>対象キュー
+            <select id="selTargetStatus" class="select-md">
+              <option value="re_erase">ステータス = 再消去 (re_erase)</option>
+              <option value="re_add">ステータス = 再付与 (re_add)</option>
+              <option value="manual_needed">ステータス = 手動 (manual_needed)</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="form-row-2">
+          <label>Checkpoint
+            <select id="selCkpt" class="select-md"></select>
+          </label>
+          <label>LoRA
+            <select id="selLora" class="select-md"></select>
+          </label>
+        </div>
+
+        <div class="form-row-3">
+          <label>Denoise (優先)
+            <input type="number" id="inpDenoise" step="0.02" min="0.05" max="1.0" value="0.60" class="input-md" />
+          </label>
+          <label>LoRA 強度 (優先)
+            <input type="number" id="inpLoraStr" step="0.05" min="0.0" max="2.0" value="0.95" class="input-md" />
+          </label>
+          <label>1枚あたり生成シード数 (優先)
+            <input type="number" id="inpNumSeeds" step="1" min="1" max="8" value="2" class="input-md" />
+          </label>
+        </div>
+
+        <div class="form-row-3">
+          <label>開始 Seed（またはカンマ区切り）
+            <input type="text" id="inpSeeds" value="223456789" class="input-md" />
+          </label>
+          <label>Work Size (Crop&Stitch)
+            <input type="number" id="inpWorkSize" step="64" min="512" max="1536" value="768" class="input-md" />
+          </label>
+          <label>Context Mult
+            <input type="number" id="inpContextMult" step="0.2" min="1.5" max="6.0" value="3.2" class="input-md" />
+          </label>
+        </div>
+
+        <div class="form-row-2">
+          <label>追加 Positive プロンプト
+            <input type="text" id="inpExtraPos" class="input-md" placeholder="例: crisp red hair tie" />
+          </label>
+          <label>追加 Negative プロンプト
+            <input type="text" id="inpExtraNeg" class="input-md" placeholder="例: extra strand" />
+          </label>
+        </div>
+
+        <button id="btnRunBatchJob" class="btn btn-accent btn-block btn-pen">非同期バッチジョブを実行</button>
+        <div id="batchJobsList" class="jobs-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Export Dataset -->
+  <div id="modalExport" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>最終データセット書き出し（監査OK + 採用 自動合流）</h2>
+        <button class="btn-close" data-close="modalExport">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="checkbox-stack">
+          <label><input type="checkbox" id="expIncAuto" checked /> 監査 OK アセット (auto_adopted) を合流する</label>
+          <label><input type="checkbox" id="expIncAdopt" checked /> 補修採用アセット (adopt) を含める</label>
+          <label><input type="checkbox" id="expIncFraming" checked /> 構図 (framing: cowboy_shot / upper_body 等) サブフォルダを作る</label>
+          <label><input type="checkbox" id="expIncCamera" /> カメラアングル (eye_level / from_above 等) サブフォルダを作る</label>
+        </div>
+        <label>サーバー出力先ディレクトリ（空欄でプロジェクト内 exports/ へ保存）
+          <input type="text" id="expOutputDir" class="input-md" placeholder="空欄 = 自動パス" />
+        </label>
+        <div class="form-row-2">
+          <button id="btnExportDir" class="btn btn-primary btn-pen">フォルダへ書き出し</button>
+          <button id="btnExportZip" class="btn btn-accent btn-pen">⬇ .zip でダウンロード</button>
+        </div>
+        <div id="expFeedback" class="feedback-box hidden"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: PSD Editing Help -->
+  <div id="modalPsdHelp" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-head">
+        <h2>Photocraft 等での .psd 往復編集ガイド（ヘルプ）</h2>
+        <button class="btn-close" data-close="modalPsdHelp">✕</button>
+      </div>
+      <div class="modal-body">
+        <ol class="help-steps">
+          <li><strong>「作業用 .psd をダウンロード」</strong> を押し、Photocraft 等のペイントツールで開きます。</li>
+          <li>編集したいレイヤーを表示 ON にして、ペンタブでマスクやカラーヒントを修正します（<strong>レイヤー名は変更しないでください</strong>）。</li>
+          <li><strong>.psd 形式のまま上書き保存</strong>し、WebUI のドロップゾーンへドラッグ＆ドロップします。</li>
+          <li>WebUI が変更のあったレイヤーだけを自動検出して新バージョンとして保存します。完了後、そのまま <strong>「再消去」または「再付与」</strong> を実行してください。</li>
+        </ol>
+        <h3>レイヤー構成と命名規約</h3>
+        <table class="help-table">
+          <thead><tr><th>レイヤー名</th><th>役割</th><th>編集のコツ</th></tr></thead>
+          <tbody id="psdHelpTableBody"></tbody>
+        </table>
+        <p class="hint-text">※ 万一ペイントツールの仕様でレイヤー名が崩れたり読み込みに失敗した場合は、右パネルの「個別 PNG 差し替え（サブ画面）」から該当スロットへ PNG を直接アップロードできます。</p>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

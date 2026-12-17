@@ -1,0 +1,407 @@
+"""FastAPI application for Inspector WebUI (cross-platform local / remote server)."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.staticfiles import StaticFiles
+from PIL import Image
+from pydantic import BaseModel, Field
+
+from .comfy_runner import (
+    DEFAULT_TEMPLATES_DIR,
+    ComfyJobManager,
+    check_comfy_models,
+    list_templates,
+)
+from .db import InspectorDB
+from .exporter import export_project_to_dir, export_project_zip_bytes
+from .importer import import_snapshot, import_snapshot_from_zip
+from .psd_io import PSD_LAYER_SPEC, build_asset_psd, import_asset_psd, save_single_layer_png
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+class ImportProjectRequest(BaseModel):
+    project_name: str = ""
+    base_character: str = ""
+    source_dir: str = ""
+    confirmed_csv: str = ""
+    prep_csv: str = ""
+    batch_csv: str = ""
+    adopted_csv: str = ""
+
+
+class UpdateAssetRequest(BaseModel):
+    status: str | None = None
+    current_rev_id: int | None = None
+    pass1_rev_id: int | None = None
+    note: str | None = None
+    facing: str | None = None
+    framing: str | None = None
+    camera_angle: str | None = None
+
+
+class ComfyConfigRequest(BaseModel):
+    comfy_url: str
+    auth_token: str = ""
+
+
+class RunJobRequest(BaseModel):
+    project_id: int
+    template_name: str
+    asset_ids: list[int] | None = None
+    target_status: str | None = None
+    comfy_url: str | None = None
+    auth_token: str | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class ExportRequest(BaseModel):
+    output_dir: str = ""
+    include_auto_adopted: bool = True
+    include_adopted: bool = True
+    include_framing: bool = True
+    include_camera_angle: bool = False
+
+
+def create_app(
+    workspace_dir: Path | str | None = None,
+    comfy_url: str | None = None,
+    templates_dir: Path | str | None = None,
+) -> FastAPI:
+    ws = Path(workspace_dir or os.environ.get("INSPECTOR_WORKSPACE", "./inspector_workspace")).resolve()
+    tdir = Path(templates_dir).resolve() if templates_dir else DEFAULT_TEMPLATES_DIR
+    default_comfy = comfy_url or os.environ.get("INSPECTOR_COMFY_URL", "http://127.0.0.1:8188")
+
+    db = InspectorDB(ws)
+    if not db.get_setting("comfy_url"):
+        db.set_setting("comfy_url", default_comfy)
+    if os.environ.get("INSPECTOR_COMFY_TOKEN") and not db.get_setting("comfy_auth_token"):
+        db.set_setting("comfy_auth_token", os.environ["INSPECTOR_COMFY_TOKEN"])
+
+    thumb_cache_dir = ws / ".thumb_cache"
+    thumb_cache_dir.mkdir(parents=True, exist_ok=True)
+    job_manager = ComfyJobManager(db=db, templates_dir=tdir)
+
+    app = FastAPI(title="Inspector WebUI", version="0.1.0")
+    app.state.db = db
+    app.state.job_manager = job_manager
+    app.state.templates_dir = tdir
+
+    if STATIC_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @app.get("/", response_class=HTMLResponse)
+    def serve_index() -> HTMLResponse:
+        index_path = STATIC_DIR / "index.html"
+        if not index_path.is_file():
+            return HTMLResponse("<h1>Inspector WebUI</h1><p>Frontend assets not found.</p>")
+        return HTMLResponse(index_path.read_text(encoding="utf-8"))
+
+    @app.get("/api/health")
+    def health() -> dict[str, Any]:
+        return {
+            "ok": True,
+            "workspace_dir": str(ws),
+            "comfy_url": db.get_setting("comfy_url", default_comfy),
+        }
+
+    # --- Projects & Import ---
+
+    @app.get("/api/projects")
+    def api_list_projects() -> dict[str, Any]:
+        return {"projects": db.list_projects()}
+
+    @app.get("/api/projects/suggest-name")
+    def api_suggest_name(base_character: str = Query("maniol-elvish")) -> dict[str, str]:
+        name, rev = db.suggest_next_project_name(base_character)
+        return {"suggested_name": name, "revision_label": rev}
+
+    @app.post("/api/projects/import")
+    def api_import_project(req: ImportProjectRequest) -> dict[str, Any]:
+        try:
+            return import_snapshot(
+                db=db,
+                project_name=req.project_name,
+                base_character=req.base_character,
+                source_dir=req.source_dir or None,
+                confirmed_csv=req.confirmed_csv or None,
+                prep_csv=req.prep_csv or None,
+                batch_csv=req.batch_csv or None,
+                adopted_csv=req.adopted_csv or None,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/projects/import-zip")
+    async def api_import_project_zip(
+        file: UploadFile = File(...),
+        project_name: str = Form(""),
+        base_character: str = Form(""),
+    ) -> dict[str, Any]:
+        try:
+            raw = await file.read()
+            with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tf:
+                tf.write(raw)
+                tmp_zip = Path(tf.name)
+            try:
+                return import_snapshot_from_zip(
+                    db=db,
+                    zip_path=tmp_zip,
+                    project_name=project_name,
+                    base_character=base_character,
+                )
+            finally:
+                tmp_zip.unlink(missing_ok=True)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/projects/{project_id}")
+    def api_get_project(project_id: int) -> dict[str, Any]:
+        proj = db.get_project(project_id)
+        if not proj:
+            raise HTTPException(status_code=404, detail="Project not found")
+        return proj
+
+    # --- Assets & Revisions ---
+
+    @app.get("/api/projects/{project_id}/assets")
+    def api_list_assets(
+        project_id: int,
+        status: str | None = Query(None),
+        repair_only: bool | None = Query(None),
+        facing: str | None = Query(None),
+        framing: str | None = Query(None),
+        camera_angle: str | None = Query(None),
+        min_round: int | None = Query(None),
+        has_manual_edit: bool | None = Query(None),
+        search: str | None = Query(None),
+        limit: int = Query(200, ge=1, le=2000),
+        offset: int = Query(0, ge=0),
+    ) -> dict[str, Any]:
+        if not db.get_project(project_id):
+            raise HTTPException(status_code=404, detail="Project not found")
+        return db.list_assets(
+            project_id=project_id,
+            status=status,
+            repair_only=repair_only,
+            facing=facing,
+            framing=framing,
+            camera_angle=camera_angle,
+            min_round=min_round,
+            has_manual_edit=has_manual_edit,
+            search=search,
+            limit=limit,
+            offset=offset,
+        )
+
+    @app.get("/api/assets/{asset_id}")
+    def api_get_asset(asset_id: int) -> dict[str, Any]:
+        asset = db.get_asset(asset_id, include_details=True)
+        if not asset:
+            raise HTTPException(status_code=404, detail="Asset not found")
+        return asset
+
+    @app.patch("/api/assets/{asset_id}")
+    def api_update_asset(asset_id: int, req: UpdateAssetRequest) -> dict[str, Any]:
+        try:
+            updated = db.update_asset(
+                asset_id=asset_id,
+                status=req.status,
+                current_rev_id=req.current_rev_id,
+                pass1_rev_id=req.pass1_rev_id,
+                note=req.note,
+                facing=req.facing,
+                framing=req.framing,
+                camera_angle=req.camera_angle,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not updated:
+            raise HTTPException(status_code=404, detail="Asset not found")
+        return updated
+
+    # --- PSD Round-Trip & Single PNG Fallback ---
+
+    @app.get("/api/psd-help")
+    def api_psd_help() -> dict[str, Any]:
+        return {
+            "layers": [
+                {"name": name, "kind": kind, "default_visible": vis, "description": desc}
+                for name, kind, vis, desc in PSD_LAYER_SPEC
+            ]
+        }
+
+    @app.get("/api/assets/{asset_id}/psd")
+    def api_download_psd(asset_id: int) -> Response:
+        try:
+            psd_bytes, filename = build_asset_psd(db, asset_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return Response(
+            content=psd_bytes,
+            media_type="image/vnd.adobe.photoshop",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    @app.post("/api/assets/{asset_id}/psd")
+    async def api_upload_psd(asset_id: int, file: UploadFile = File(...)) -> dict[str, Any]:
+        try:
+            data = await file.read()
+            return import_asset_psd(db, asset_id, data)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"PSD 解析エラー: {exc}") from exc
+
+    @app.post("/api/assets/{asset_id}/layers/{layer_type}")
+    async def api_upload_single_layer(
+        asset_id: int,
+        layer_type: str,
+        file: UploadFile = File(...),
+    ) -> dict[str, Any]:
+        try:
+            data = await file.read()
+            return save_single_layer_png(db, asset_id, layer_type, data)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # --- ComfyUI Templates, Config, Models, Jobs ---
+
+    @app.get("/api/templates")
+    def api_list_templates() -> dict[str, Any]:
+        return {"templates": list_templates(tdir)}
+
+    @app.get("/api/comfy/config")
+    def api_get_comfy_config() -> dict[str, Any]:
+        return {
+            "comfy_url": db.get_setting("comfy_url", default_comfy),
+            "has_auth_token": bool(db.get_setting("comfy_auth_token", "")),
+        }
+
+    @app.post("/api/comfy/config")
+    def api_set_comfy_config(req: ComfyConfigRequest) -> dict[str, Any]:
+        db.set_setting("comfy_url", req.comfy_url.strip())
+        if req.auth_token is not None:
+            db.set_setting("comfy_auth_token", req.auth_token.strip())
+        return api_get_comfy_config()
+
+    @app.get("/api/comfy/models")
+    def api_comfy_models(comfy_url: str | None = Query(None)) -> dict[str, Any]:
+        url = (comfy_url or db.get_setting("comfy_url", default_comfy)).strip()
+        token = db.get_setting("comfy_auth_token", "")
+        return check_comfy_models(url, auth_token=token)
+
+    @app.post("/api/jobs")
+    def api_submit_job(req: RunJobRequest) -> dict[str, Any]:
+        url = (req.comfy_url or db.get_setting("comfy_url", default_comfy)).strip()
+        token = req.auth_token if req.auth_token is not None else db.get_setting("comfy_auth_token", "")
+        try:
+            return job_manager.submit_batch(
+                project_id=req.project_id,
+                template_name=req.template_name,
+                comfy_url=url,
+                params=req.params,
+                asset_ids=req.asset_ids,
+                target_status=req.target_status,
+                auth_token=token,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/projects/{project_id}/jobs")
+    def api_list_jobs(project_id: int) -> dict[str, Any]:
+        return {"jobs": db.list_jobs(project_id)}
+
+    @app.get("/api/jobs/{job_id}")
+    def api_get_job(job_id: int) -> dict[str, Any]:
+        job = db.get_job(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Job not found")
+        log_tail = ""
+        if job.get("log_rel_path"):
+            lp = db.resolve_path(job["log_rel_path"])
+            if lp.is_file():
+                lines = lp.read_text(encoding="utf-8", errors="replace").splitlines()
+                log_tail = "\n".join(lines[-40:])
+        job["log_tail"] = log_tail
+        return job
+
+    # --- Export ---
+
+    @app.post("/api/projects/{project_id}/export")
+    def api_export_dir(project_id: int, req: ExportRequest) -> dict[str, Any]:
+        try:
+            return export_project_to_dir(
+                db=db,
+                project_id=project_id,
+                output_dir=req.output_dir or None,
+                include_auto_adopted=req.include_auto_adopted,
+                include_adopted=req.include_adopted,
+                include_framing=req.include_framing,
+                include_camera_angle=req.include_camera_angle,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/projects/{project_id}/export.zip")
+    def api_export_zip(
+        project_id: int,
+        include_auto_adopted: bool = Query(True),
+        include_adopted: bool = Query(True),
+        include_framing: bool = Query(True),
+        include_camera_angle: bool = Query(False),
+    ) -> Response:
+        try:
+            zbytes, filename = export_project_zip_bytes(
+                db=db,
+                project_id=project_id,
+                include_auto_adopted=include_auto_adopted,
+                include_adopted=include_adopted,
+                include_framing=include_framing,
+                include_camera_angle=include_camera_angle,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return Response(
+            content=zbytes,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    # --- Managed File & Thumbnail Serving ---
+
+    @app.get("/files/{rel_path:path}")
+    def serve_file(rel_path: str, thumb: int | None = Query(None, ge=64, le=1200)) -> FileResponse:
+        try:
+            target = db.resolve_path(rel_path)
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="File not found")
+
+        if thumb:
+            stat = target.stat()
+            key = hashlib.sha1(f"{rel_path}:{stat.st_mtime_ns}:{thumb}".encode("utf-8")).hexdigest()
+            tpath = thumb_cache_dir / f"{key}.jpg"
+            if not tpath.is_file():
+                with Image.open(target) as im:
+                    rgb = im.convert("RGB")
+                    rgb.thumbnail((thumb, thumb), Image.Resampling.LANCZOS)
+                    rgb.save(tpath, format="JPEG", quality=86)
+            return FileResponse(tpath, media_type="image/jpeg")
+
+        return FileResponse(target)
+
+    return app

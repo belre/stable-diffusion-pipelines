@@ -1,0 +1,414 @@
+"""End-to-end automated tests for Inspector WebUI Phase 1 (MVP)."""
+
+from __future__ import annotations
+
+import io
+import json
+import threading
+import time
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+from psd_tools import PSDImage
+
+from inspector_ui.app import create_app
+from inspector_ui.psd_io import write_multilayer_psd
+
+
+def _make_solid_png(path: Path, color: tuple[int, int, int], size: tuple[int, int] = (128, 128)) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", size, color).save(path)
+    return path
+
+
+def _make_mask_png(path: Path, box: tuple[int, int, int, int], size: tuple[int, int] = (128, 128)) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    arr = np.zeros((size[1], size[0]), dtype=np.uint8)
+    x0, y0, x1, y1 = box
+    arr[y0:y1, x0:x1] = 255
+    Image.fromarray(arr, mode="L").save(path)
+    return path
+
+
+def _create_sample_dataset(root: Path) -> Path:
+    """Create a realistic sample dataset with both_ok, hidden_arm_ok, and repair targets."""
+    img_ok1 = _make_solid_png(root / "imgs" / "front" / "cowboy_shot" / "ok_01.png", (40, 120, 200))
+    img_ok2 = _make_solid_png(root / "imgs" / "side_left" / "upper_body" / "ok_02.png", (60, 140, 180))
+    img_rep = _make_solid_png(root / "imgs" / "side_right" / "cowboy_shot" / "rep_01.png", (180, 90, 70))
+
+    erase_m = _make_mask_png(root / "prep" / "rep_01_erase_mask.png", (20, 20, 50, 50))
+    erase_g = _make_solid_png(root / "prep" / "rep_01_erase_guided.png", (170, 95, 75))
+    add_m = _make_mask_png(root / "prep" / "rep_01_add_mask.png", (70, 30, 100, 90))
+    add_g = _make_solid_png(root / "prep" / "rep_01_add_guided.png", (210, 60, 60))
+
+    p1_img = _make_solid_png(root / "batch" / "rep_01_p1.png", (175, 92, 72))
+    p2_img = _make_solid_png(root / "batch" / "rep_01_p2.png", (190, 80, 75))
+
+    pd.DataFrame(
+        [
+            {
+                "file_name": "ok_01.png",
+                "file_path": str(img_ok1),
+                "confirmed_bucket": "both_ok",
+                "facing": "front",
+                "framing": "cowboy_shot",
+                "camera_angle": "eye_level",
+                "head_scale": 0.22,
+            },
+            {
+                "file_name": "ok_02.png",
+                "file_path": str(img_ok2),
+                "confirmed_bucket": "hidden_arm_ok",
+                "facing": "side_left",
+                "framing": "upper_body",
+                "camera_angle": "from_above",
+                "head_scale": 0.35,
+            },
+            {
+                "file_name": "rep_01.png",
+                "file_path": str(img_rep),
+                "confirmed_bucket": "fix_braid_only",
+                "facing": "side_right",
+                "framing": "cowboy_shot",
+                "camera_angle": "eye_level",
+                "head_scale": 0.28,
+            },
+        ]
+    ).to_csv(root / "confirmed_merged_all.csv", index=False)
+
+    pd.DataFrame(
+        [
+            {
+                "file_name": "rep_01.png",
+                "file_path": str(img_rep),
+                "orientation": "side_right",
+                "erase_mask_path": str(erase_m),
+                "erase_guided_path": str(erase_g),
+                "mask_path": str(add_m),
+                "guided_path": str(add_g),
+                "status": "ok",
+            }
+        ]
+    ).to_csv(root / "braid_inpaint_prep.csv", index=False)
+
+    pd.DataFrame(
+        [
+            {
+                "file_name": "rep_01.png",
+                "orientation": "side_right",
+                "seed": 123456789,
+                "orig_path": str(img_rep),
+                "pass1_path": str(p1_img),
+                "final_path": str(p2_img),
+            }
+        ]
+    ).to_csv(root / "comfy_batch_results.csv", index=False)
+
+    return root
+
+
+class _MockComfyState:
+    def __init__(self) -> None:
+        self.received_prompts: list[dict] = []
+        self.uploaded_images: dict[str, bytes] = {}
+        self.counter = 0
+
+
+def _start_mock_comfy_server() -> tuple[ThreadingHTTPServer, str, _MockComfyState]:
+    state = _MockComfyState()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_GET(self):
+            if self.path == "/object_info/CheckpointLoaderSimple":
+                body = json.dumps(
+                    {"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [["anikawaxl_v4.safetensors", "alt_ckpt.safetensors"]]}}}}
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if self.path == "/object_info/LoraLoader":
+                body = json.dumps(
+                    {"LoraLoader": {"input": {"required": {"lora_name": [["maniol-elvish-v4.safetensors", "other.safetensors"]]}}}}
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if self.path.startswith("/history/"):
+                pid = self.path.split("/history/", 1)[1]
+                body = json.dumps(
+                    {
+                        pid: {
+                            "status": {"status_str": "success"},
+                            "outputs": {"11": {"images": [{"filename": f"{pid}.png", "subfolder": "", "type": "output"}]}},
+                        }
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if self.path.startswith("/view?"):
+                buf = io.BytesIO()
+                Image.new("RGB", (256, 256), (30, 210, 120)).save(buf, format="PNG")
+                raw = buf.getvalue()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length)
+            if self.path == "/upload/image":
+                state.counter += 1
+                name = f"uploaded_{state.counter}.png"
+                state.uploaded_images[name] = raw
+                body = json.dumps({"name": name}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if self.path == "/prompt":
+                payload = json.loads(raw.decode("utf-8"))
+                state.received_prompts.append(payload["prompt"])
+                state.counter += 1
+                body = json.dumps({"prompt_id": f"mock_{state.counter}"}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            self.send_response(404)
+            self.end_headers()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{port}", state
+
+
+def test_multilayer_psd_roundtrip_writer_and_reader():
+    """Pure Python PSD writer output must be readable by psd-tools with exact layer fidelity."""
+    img_a = Image.new("RGBA", (64, 64), (12, 34, 56, 255))
+    arr_b = np.zeros((64, 64, 4), dtype=np.uint8)
+    arr_b[10:30, 15:45] = [255, 255, 255, 255]
+    img_b = Image.fromarray(arr_b, mode="RGBA")
+
+    psd_bytes = write_multilayer_psd(
+        [("orig", img_a, True), ("add_mask", img_b, False)],
+        canvas_size=(64, 64),
+    )
+    psd = PSDImage.open(io.BytesIO(psd_bytes))
+    assert (psd.width, psd.height) == (64, 64)
+    names = [layer.name for layer in psd]
+    assert names == ["orig", "add_mask"]
+
+    comp_orig = np.array(psd[0].topil().convert("RGB"))
+    assert tuple(comp_orig[0, 0]) == (12, 34, 56)
+
+    assert psd[1].visible is False
+    comp_mask = np.array(psd[1].topil().convert("RGBA"))
+    assert tuple(comp_mask[20, 20]) == (255, 255, 255, 255)
+    assert int(comp_mask[0, 0, 3]) == 0
+
+
+def test_end_to_end_import_psd_comfy_and_export(tmp_path: Path):
+    """Test full Phase 1 workflow: import -> filter -> PSD edit -> ComfyUI batch -> export (dir & ZIP)."""
+    dataset_dir = _create_sample_dataset(tmp_path / "source_data")
+    workspace_dir = tmp_path / "inspector_workspace"
+    server, comfy_url, comfy_state = _start_mock_comfy_server()
+
+    try:
+        app = create_app(workspace_dir=workspace_dir, comfy_url=comfy_url)
+        client = TestClient(app)
+
+        # 1. Suggest snapshot name & import via path
+        sug = client.get("/api/projects/suggest-name", params={"base_character": "maniol-elvish"}).json()
+        assert sug["suggested_name"] == "maniol-elvish-revision-001"
+
+        imp = client.post(
+            "/api/projects/import",
+            json={
+                "project_name": sug["suggested_name"],
+                "base_character": "maniol-elvish",
+                "source_dir": str(dataset_dir),
+            },
+        )
+        assert imp.status_code == 200, imp.text
+        imp_data = imp.json()
+        assert imp_data["imported"] == 3
+        proj_id = imp_data["project"]["id"]
+        stats = imp_data["project"]["stats"]
+        assert stats["total"] == 3
+        assert stats["repair_targets"] == 1
+        assert stats["by_status"]["auto_adopted"] == 2
+        assert stats["by_status"]["pending"] == 1
+
+        # Next suggested name increments cleanly
+        sug2 = client.get("/api/projects/suggest-name", params={"base_character": "maniol-elvish"}).json()
+        assert sug2["suggested_name"] == "maniol-elvish-revision-002"
+
+        # 2. Repair-only filter returns only rep_01.png; all returns 3
+        rep_list = client.get(f"/api/projects/{proj_id}/assets", params={"repair_only": "true"}).json()
+        assert rep_list["total"] == 1
+        rep_asset = rep_list["items"][0]
+        assert rep_asset["orig_file_name"] == "rep_01.png"
+        assert "/" in rep_asset["orig_rel_path"] and "\\" not in rep_asset["orig_rel_path"]
+        aid = rep_asset["id"]
+
+        # 3. Download PSD -> modify only add_mask -> re-upload PSD
+        psd_dl = client.get(f"/api/assets/{aid}/psd")
+        assert psd_dl.status_code == 200
+        dl_psd = PSDImage.open(io.BytesIO(psd_dl.content))
+        assert "add_mask" in [l.name for l in dl_psd]
+
+        # Simulate Photocraft editing add_mask + leaving other layers untouched
+        modified_mask = np.zeros((128, 128, 4), dtype=np.uint8)
+        modified_mask[10:110, 50:115] = [255, 255, 255, 255]
+        new_layers = []
+        for layer in dl_psd:
+            if layer.name == "add_mask":
+                new_layers.append(("add_mask", Image.fromarray(modified_mask, mode="RGBA"), True))
+            else:
+                comp = layer.composite()
+                img = comp if comp is not None else Image.new("RGBA", (128, 128), (0, 0, 0, 0))
+                new_layers.append((layer.name, img, bool(layer.visible)))
+        edited_psd_bytes = write_multilayer_psd(new_layers, (128, 128))
+
+        psd_up = client.post(
+            f"/api/assets/{aid}/psd",
+            files={"file": ("edited.psd", edited_psd_bytes, "image/vnd.adobe.photoshop")},
+        )
+        assert psd_up.status_code == 200, psd_up.text
+        up_data = psd_up.json()
+        updated_types = [l["layer_type"] for l in up_data["updated_layers"]]
+        assert updated_types == ["add_mask"]
+        assert up_data["updated_layers"][0]["version_no"] == 2
+        assert up_data["updated_layers"][0]["source"] == "psd_upload"
+        assert up_data["asset"]["has_manual_edit"] is True
+
+        # 4. Single PNG fallback upload
+        png_buf = io.BytesIO()
+        Image.new("RGB", (128, 128), (255, 20, 20)).save(png_buf, format="PNG")
+        png_res = client.post(
+            f"/api/assets/{aid}/layers/add_color_hint",
+            files={"file": ("hint.png", png_buf.getvalue(), "image/png")},
+        )
+        assert png_res.status_code == 200
+        assert png_res.json()["layer"]["version_no"] == 2
+
+        # 5. ComfyUI models check & dynamic template batch execution (2 seeds)
+        models = client.get("/api/comfy/models").json()
+        assert models["connected"] is True
+        assert "anikawaxl_v4.safetensors" in models["ckpts"]
+
+        client.patch(f"/api/assets/{aid}", json={"status": "re_add"})
+        job_res = client.post(
+            "/api/jobs",
+            json={
+                "project_id": proj_id,
+                "template_name": "braid_re_add",
+                "target_status": "re_add",
+                "params": {
+                    "denoise": 0.72,
+                    "lora_strength": 0.85,
+                    "num_seeds": 2,
+                    "seed": 500001,
+                    "extra_positive": "sharp red tie",
+                },
+            },
+        )
+        assert job_res.status_code == 200, job_res.text
+        job_id = job_res.json()["id"]
+
+        # Wait for async job completion
+        for _ in range(50):
+            jstat = client.get(f"/api/jobs/{job_id}").json()
+            if jstat["status"] in ("completed", "completed_with_errors", "failed"):
+                break
+            time.sleep(0.1)
+        assert jstat["status"] == "completed", jstat
+        assert jstat["progress"] == 2
+        assert len(comfy_state.received_prompts) == 2
+
+        # Verify dynamic parameter injection into ComfyUI JSON
+        p0 = comfy_state.received_prompts[0]
+        assert pytest.approx(p0["8"]["inputs"]["denoise"]) == 0.72
+        assert pytest.approx(p0["20"]["inputs"]["strength_model"]) == 0.85
+        assert "sharp red tie" in p0["4"]["inputs"]["text"]
+
+        # Asset should return to 'pending' for review and have new revisions
+        detail = client.get(f"/api/assets/{aid}").json()
+        assert detail["status"] == "pending"
+        re_add_revs = [r for r in detail["revisions"] if r["stage"] == "re_add"]
+        assert len(re_add_revs) == 2
+
+        # 6. Adopt the repaired asset and export (auto_adopted + adopt merged)
+        client.patch(f"/api/assets/{aid}", json={"status": "adopt", "current_rev_id": re_add_revs[1]["id"]})
+        exp_dir = tmp_path / "final_export"
+        exp = client.post(
+            f"/api/projects/{proj_id}/export",
+            json={
+                "output_dir": str(exp_dir),
+                "include_auto_adopted": True,
+                "include_adopted": True,
+                "include_framing": True,
+                "include_camera_angle": True,
+            },
+        )
+        assert exp.status_code == 200, exp.text
+        exp_data = exp.json()
+        assert exp_data["exported_count"] == 3
+        manifest = pd.read_csv(exp_dir / "video_keyframes_manifest.csv")
+        assert len(manifest) == 3
+        assert (exp_dir / "front" / "cowboy_shot" / "eye_level" / "ok_01.png").is_file()
+        assert (exp_dir / "side_right" / "cowboy_shot" / "eye_level" / "repaired_rep_01.png").is_file()
+
+        # 7. ZIP export download (for remote hosting)
+        zres = client.get(f"/api/projects/{proj_id}/export.zip")
+        assert zres.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(zres.content), "r") as zf:
+            names = zf.namelist()
+            assert "video_keyframes_manifest.csv" in names
+            assert any(n.endswith("repaired_rep_01.png") for n in names)
+
+        # 8. ZIP upload import (for remote hosting)
+        zip_buf = io.BytesIO()
+        with zipfile.ZipFile(zip_buf, "w") as zf:
+            for p in dataset_dir.rglob("*"):
+                if p.is_file():
+                    zf.write(p, arcname=p.relative_to(dataset_dir).as_posix())
+        zimp = client.post(
+            "/api/projects/import-zip",
+            data={"project_name": "maniol-elvish-revision-002", "base_character": "maniol-elvish"},
+            files={"file": ("snapshot.zip", zip_buf.getvalue(), "application/zip")},
+        )
+        assert zimp.status_code == 200, zimp.text
+        assert zimp.json()["imported"] == 3
+    finally:
+        server.shutdown()

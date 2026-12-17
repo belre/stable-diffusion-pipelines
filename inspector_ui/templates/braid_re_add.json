@@ -1,0 +1,102 @@
+{
+  "1": {
+    "class_type": "CheckpointLoaderSimple",
+    "inputs": {
+      "ckpt_name": "anikawaxl_v4.safetensors"
+    }
+  },
+  "2": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "placeholder_image.png"
+    }
+  },
+  "3": {
+    "class_type": "LoadImageMask",
+    "inputs": {
+      "image": "placeholder_mask.png",
+      "channel": "red"
+    }
+  },
+  "20": {
+    "class_type": "LoraLoader",
+    "inputs": {
+      "lora_name": "maniol-elvish-v4.safetensors",
+      "strength_model": 0.95,
+      "strength_clip": 0.95,
+      "model": ["1", 0],
+      "clip": ["1", 1]
+    }
+  },
+  "4": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "maniol-elvish, 1girl, solo, single side braid, thin side braid, red hair tie, simple red hair band, light brown hair, elf, pointy ears, clean anime lineart, smooth cel shading",
+      "clip": ["20", 1]
+    }
+  },
+  "5": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "ribbon, bow, hair ribbon, hair bow, hairclip, flower, bad anatomy, extra hair, blurry, smudge, seam, artifact, lowres, worst quality, watermark, signature",
+      "clip": ["20", 1]
+    }
+  },
+  "6": {
+    "class_type": "DifferentialDiffusion",
+    "inputs": {
+      "model": ["20", 0]
+    }
+  },
+  "7": {
+    "class_type": "InpaintModelConditioning",
+    "inputs": {
+      "positive": ["4", 0],
+      "negative": ["5", 0],
+      "vae": ["1", 2],
+      "pixels": ["2", 0],
+      "mask": ["3", 0],
+      "noise_mask": true
+    }
+  },
+  "8": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": ["6", 0],
+      "positive": ["7", 0],
+      "negative": ["7", 1],
+      "latent_image": ["7", 2],
+      "seed": 223456789,
+      "steps": 28,
+      "cfg": 6.5,
+      "sampler_name": "dpmpp_2m",
+      "scheduler": "karras",
+      "denoise": 0.60
+    }
+  },
+  "9": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": ["8", 0],
+      "vae": ["1", 2]
+    }
+  },
+  "10": {
+    "class_type": "ImageCompositeMasked",
+    "inputs": {
+      "destination": ["2", 0],
+      "source": ["9", 0],
+      "x": 0,
+      "y": 0,
+      "resize_source": false,
+      "mask": ["3", 0]
+    }
+  },
+  "11": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": ["10", 0],
+      "filename_prefix": "inspector_re_add_tmp"
+    }
+  }
+}

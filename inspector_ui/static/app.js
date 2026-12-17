@@ -1,0 +1,829 @@
+// Inspector WebUI Frontend SPA (No-build ES Module)
+
+const state = {
+  projects: [],
+  currentProjectId: null,
+  assets: [],
+  currentAssetIndex: -1,
+  currentAsset: null,
+  compareMode: "orig_vs_latest",
+  overlayLayer: "none",
+  templates: [],
+  comfyModels: { connected: false, ckpts: [], loras: [] },
+  activeJobId: null,
+  pollTimer: null,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function showToast(msg, ms = 3000) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.add("hidden"), ms);
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, opts);
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const err = await res.json();
+      detail = err.detail || detail;
+    } catch (_) {}
+    throw new Error(detail);
+  }
+  const ct = res.headers.get("content-type") || "";
+  if (ct.includes("application/json")) return res.json();
+  return res;
+}
+
+function fileUrl(relPath, thumb = null) {
+  if (!relPath) return "";
+  const encoded = relPath.split("/").map(encodeURIComponent).join("/");
+  const q = thumb ? `?thumb=${thumb}&t=${Date.now()}` : `?t=${Date.now()}`;
+  return `/files/${encoded}${q}`;
+}
+
+function fileUrlStable(relPath, thumb = null) {
+  if (!relPath) return "";
+  const encoded = relPath.split("/").map(encodeURIComponent).join("/");
+  return thumb ? `/files/${encoded}?thumb=${thumb}` : `/files/${encoded}`;
+}
+
+// --- Projects & Monitor Bar ---
+
+async function loadProjects(selectId = null) {
+  const data = await api("/api/projects");
+  state.projects = data.projects || [];
+  const sel = $("projectSelect");
+  sel.innerHTML = "";
+  if (state.projects.length === 0) {
+    sel.innerHTML = `<option value="">(スナップショットなし)</option>`;
+    state.currentProjectId = null;
+    updateMonitorBar(null);
+    renderGrid([]);
+    return;
+  }
+  for (const p of state.projects) {
+    const opt = document.createElement("option");
+    opt.value = p.id;
+    opt.textContent = `${p.name} (${p.stats.total}枚)`;
+    sel.appendChild(opt);
+  }
+  const targetId = selectId || state.currentProjectId || state.projects[0].id;
+  state.currentProjectId = Number(targetId);
+  sel.value = String(state.currentProjectId);
+  const currentProj = state.projects.find((p) => p.id === state.currentProjectId);
+  updateMonitorBar(currentProj);
+  await loadAssets();
+}
+
+function updateMonitorBar(proj) {
+  const s = proj?.stats?.by_status || {};
+  $("cntAll").textContent = proj?.stats?.total ?? 0;
+  $("cntAuto").textContent = s.auto_adopted ?? 0;
+  $("cntPending").textContent = s.pending ?? 0;
+  $("cntAdopt").textContent = s.adopt ?? 0;
+  $("cntReErase").textContent = s.re_erase ?? 0;
+  $("cntReAdd").textContent = s.re_add ?? 0;
+  $("cntManual").textContent = s.manual_needed ?? 0;
+  $("cntNg").textContent = s.ng ?? 0;
+}
+
+// --- Assets Grid & Filters ---
+
+async function loadAssets() {
+  if (!state.currentProjectId) {
+    renderGrid([]);
+    return;
+  }
+  const q = new URLSearchParams();
+  const status = $("fltStatus").value;
+  if (status && status !== "all") q.set("status", status);
+  if ($("chkRepairOnly").checked && status !== "auto_adopted") {
+    q.set("repair_only", "true");
+  }
+  const facing = $("fltFacing").value;
+  if (facing && facing !== "all") q.set("facing", facing);
+  const framing = $("fltFraming").value;
+  if (framing && framing !== "all") q.set("framing", framing);
+  const cam = $("fltCamera").value;
+  if (cam && cam !== "all") q.set("camera_angle", cam);
+  const minR = $("fltRound").value;
+  if (minR) q.set("min_round", minR);
+  if ($("chkManualOnly").checked) q.set("has_manual_edit", "true");
+  const search = $("inpSearch").value.trim();
+  if (search) q.set("search", search);
+  q.set("limit", "500");
+
+  const data = await api(`/api/projects/${state.currentProjectId}/assets?${q.toString()}`);
+  state.assets = data.items || [];
+  populateFacets(data.facets || {});
+  renderGrid(state.assets);
+}
+
+function populateFacets(facets) {
+  const fill = (id, label, values) => {
+    const sel = $(id);
+    const prev = sel.value;
+    sel.innerHTML = `<option value="all">${label}: すべて</option>`;
+    for (const v of values || []) {
+      const opt = document.createElement("option");
+      opt.value = v;
+      opt.textContent = v;
+      sel.appendChild(opt);
+    }
+    if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+  };
+  fill("fltFacing", "向き (facing)", facets.facing);
+  fill("fltFraming", "構図 (framing)", facets.framing);
+  fill("fltCamera", "アングル", facets.camera_angle);
+}
+
+function renderGrid(items) {
+  const grid = $("assetGrid");
+  const empty = $("emptyState");
+  grid.innerHTML = "";
+  if (!items.length) {
+    empty.classList.remove("hidden");
+    return;
+  }
+  empty.classList.add("hidden");
+
+  items.forEach((a, idx) => {
+    const card = document.createElement("div");
+    card.className = "asset-card";
+    card.innerHTML = `
+      <img class="asset-thumb" loading="lazy" src="${fileUrlStable(a.current_rel_path || a.orig_rel_path, 360)}" alt="${a.orig_file_name}" />
+      <div class="asset-card-body">
+        <div class="asset-card-title" title="${a.orig_file_name}">#${a.id} ${a.orig_file_name}</div>
+        <div class="asset-card-meta">
+          <span class="badge status-${a.status}">${a.status}</span>
+          <span class="badge">${a.facing}</span>
+          <span class="badge">${a.framing}</span>
+          ${a.round_count > 0 ? `<span class="badge">R${a.round_count}</span>` : ""}
+          ${a.has_manual_edit ? `<span class="badge">手動済</span>` : ""}
+        </div>
+      </div>
+    `;
+    card.addEventListener("click", () => openDetailAt(idx));
+    grid.appendChild(card);
+  });
+}
+
+// --- Detail Compare View ---
+
+async function openDetailAt(index) {
+  if (index < 0 || index >= state.assets.length) return;
+  state.currentAssetIndex = index;
+  const brief = state.assets[index];
+  state.currentAsset = await api(`/api/assets/${brief.id}`);
+  $("gridView").classList.add("hidden");
+  $("detailView").classList.remove("hidden");
+  renderDetail();
+}
+
+function closeDetail() {
+  $("detailView").classList.add("hidden");
+  $("gridView").classList.remove("hidden");
+  loadProjects(state.currentProjectId);
+}
+
+function renderDetail() {
+  const a = state.currentAsset;
+  if (!a) return;
+
+  $("detFileName").textContent = `#${a.id} ${a.orig_file_name}`;
+  $("detIndexLabel").textContent = `${state.currentAssetIndex + 1} / ${state.assets.length}`;
+  $("detMetaBadges").innerHTML = `
+    <span class="badge status-${a.status}">${a.status}</span>
+    <span class="badge">${a.audit_bucket}</span>
+    <span class="badge">${a.facing} / ${a.framing}</span>
+    <span class="badge">Round ${a.round_count}</span>
+  `;
+
+  $("inpDetFacing").value = a.facing || "";
+  $("inpDetFraming").value = a.framing || "";
+  $("inpDetCamera").value = a.camera_angle || "";
+  $("inpDetNote").value = a.note || "";
+  $("psdUploadFeedback").classList.add("hidden");
+
+  // Highlight active decision button
+  document.querySelectorAll(".btn-decision").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.decision === a.status);
+  });
+
+  renderCompareStage();
+  renderTimeline();
+}
+
+function renderCompareStage() {
+  const a = state.currentAsset;
+  if (!a) return;
+  const revs = a.revisions || [];
+  const origRel = a.orig_rel_path;
+  const latestRel = a.current_rel_path || origRel;
+  const pass1Rel = a.pass1_rel_path || origRel;
+  const round1Rev = revs.find((r) => r.round_no === 1 && (r.stage === "pass2" || r.stage === "re_add")) || revs[0];
+
+  const twoPane = $("twoPaneCompare");
+  const multiGrid = $("multiSeedCompare");
+
+  if (state.compareMode === "multi_seed") {
+    twoPane.classList.add("hidden");
+    multiGrid.classList.remove("hidden");
+    multiGrid.innerHTML = "";
+    const candidates = revs.filter((r) => r.stage !== "orig");
+    if (!candidates.length) {
+      multiGrid.innerHTML = `<div class="empty-state">生成リビジョンがまだありません。</div>`;
+    } else {
+      for (const r of candidates) {
+        const card = document.createElement("div");
+        card.className = `seed-card ${r.id === a.current_rev_id ? "selected" : ""}`;
+        card.innerHTML = `
+          <img src="${fileUrl(r.rel_path)}" alt="${r.stage}" />
+          <div class="seed-card-foot">
+            <strong>R${r.round_no} ${r.stage}</strong>
+            <span>seed: ${r.seed ?? "-"} ${r.id === a.current_rev_id ? "★採用中" : ""}</span>
+          </div>
+        `;
+        card.addEventListener("click", () => selectRevision(r.id));
+        multiGrid.appendChild(card);
+      }
+    }
+    return;
+  }
+
+  multiGrid.classList.add("hidden");
+  twoPane.classList.remove("hidden");
+
+  if (state.compareMode === "orig_vs_latest") {
+    $("leftPaneLabel").textContent = "元画像 (orig)";
+    $("rightPaneLabel").textContent = `最新 (${a.current_stage})`;
+    $("imgLeft").src = fileUrl(origRel);
+    $("imgRight").src = fileUrl(latestRel);
+  } else if (state.compareMode === "pass1_vs_latest") {
+    $("leftPaneLabel").textContent = "Pass 1 (消去結果)";
+    $("rightPaneLabel").textContent = `最新 (${a.current_stage})`;
+    $("imgLeft").src = fileUrl(pass1Rel);
+    $("imgRight").src = fileUrl(latestRel);
+  } else if (state.compareMode === "round1_vs_latest") {
+    $("leftPaneLabel").textContent = `Round 1 (${round1Rev?.stage || "orig"})`;
+    $("rightPaneLabel").textContent = `最新 (R${a.round_count} ${a.current_stage})`;
+    $("imgLeft").src = fileUrl(round1Rev?.rel_path || origRel);
+    $("imgRight").src = fileUrl(latestRel);
+  }
+
+  updateOverlayImage();
+}
+
+function updateOverlayImage() {
+  const a = state.currentAsset;
+  const ov = $("imgOverlay");
+  const opacity = Number($("rngOverlayOpacity").value);
+  if (!a || state.overlayLayer === "none") {
+    ov.classList.add("hidden");
+    return;
+  }
+  const layerInfo = a.active_layers?.[state.overlayLayer];
+  if (!layerInfo) {
+    ov.classList.add("hidden");
+    showToast(`レイヤー '${state.overlayLayer}' はまだ登録されていません`);
+    return;
+  }
+  ov.src = fileUrl(layerInfo.rel_path);
+  ov.style.opacity = String(opacity);
+  ov.classList.remove("hidden");
+}
+
+function renderTimeline() {
+  const a = state.currentAsset;
+  const strip = $("revisionTimeline");
+  strip.innerHTML = "";
+  for (const r of a.revisions || []) {
+    const div = document.createElement("div");
+    div.className = `rev-item ${r.id === a.current_rev_id ? "current" : ""}`;
+    div.innerHTML = `
+      <img src="${fileUrlStable(r.rel_path, 200)}" alt="${r.stage}" />
+      <div class="rev-item-label">R${r.round_no} ${r.stage}${r.seed ? ` s:${String(r.seed).slice(-4)}` : ""}</div>
+    `;
+    div.addEventListener("click", () => selectRevision(r.id));
+    strip.appendChild(div);
+  }
+}
+
+async function selectRevision(revId) {
+  const a = state.currentAsset;
+  if (!a) return;
+  state.currentAsset = await api(`/api/assets/${a.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ current_rev_id: revId }),
+  });
+  showToast(`リビジョン #${revId} に切り替えました`);
+  renderDetail();
+}
+
+async function applyDecision(decision) {
+  const a = state.currentAsset;
+  if (!a) return;
+  state.currentAsset = await api(`/api/assets/${a.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: decision }),
+  });
+  state.assets[state.currentAssetIndex].status = decision;
+  showToast(`#${a.id} → ${decision} に保存しました`);
+  const proj = await api(`/api/projects/${state.currentProjectId}`);
+  updateMonitorBar(proj);
+
+  if ($("chkAutoNext").checked && state.currentAssetIndex + 1 < state.assets.length) {
+    await openDetailAt(state.currentAssetIndex + 1);
+  } else {
+    renderDetail();
+  }
+}
+
+// --- PSD Download / Upload / Single PNG Fallback ---
+
+function downloadCurrentPsd() {
+  if (!state.currentAsset) return;
+  window.location.href = `/api/assets/${state.currentAsset.id}/psd`;
+}
+
+async function uploadPsdFile(file) {
+  if (!state.currentAsset || !file) return;
+  const fd = new FormData();
+  fd.append("file", file);
+  const fb = $("psdUploadFeedback");
+  fb.textContent = "PSD を解析・自動分解中...";
+  fb.classList.remove("hidden");
+  try {
+    const res = await api(`/api/assets/${state.currentAsset.id}/psd`, { method: "POST", body: fd });
+    state.currentAsset = res.asset;
+    const updNames = (res.updated_layers || []).map((l) => `${l.layer_type} (v${l.version_no})`);
+    if (res.manual_revision) updNames.push(`manual_edit (rev#${res.manual_revision.id})`);
+    fb.textContent = updNames.length
+      ? `取り込み完了:\n更新: ${updNames.join(", ")}`
+      : "変更のあるレイヤーは検出されませんでした（レイヤー名を確認してください）。";
+    renderDetail();
+    showToast("PSD を取り込みました");
+  } catch (err) {
+    fb.textContent = `エラー: ${err.message}`;
+  }
+}
+
+async function uploadSingleLayerPng(layerType, file) {
+  if (!state.currentAsset || !file) return;
+  const fd = new FormData();
+  fd.append("file", file);
+  try {
+    const res = await api(`/api/assets/${state.currentAsset.id}/layers/${layerType}`, { method: "POST", body: fd });
+    state.currentAsset = res.asset;
+    showToast(`${layerType} を PNG から更新しました`);
+    renderDetail();
+  } catch (err) {
+    showToast(`アップロード失敗: ${err.message}`, 4500);
+  }
+}
+
+// --- ComfyUI Templates, Config & Jobs ---
+
+async function loadComfyAndTemplates() {
+  const [tplRes, cfgRes] = await Promise.all([api("/api/templates"), api("/api/comfy/config")]);
+  state.templates = tplRes.templates || [];
+  $("inpComfyUrl").value = cfgRes.comfy_url || "http://127.0.0.1:8188";
+
+  const sel = $("selTemplate");
+  sel.innerHTML = "";
+  for (const t of state.templates) {
+    const opt = document.createElement("option");
+    opt.value = t.name;
+    opt.textContent = t.label || t.name;
+    sel.appendChild(opt);
+  }
+  applyTemplateDefaults();
+  await refreshComfyModels();
+}
+
+function applyTemplateDefaults() {
+  const name = $("selTemplate").value;
+  const tpl = state.templates.find((t) => t.name === name);
+  if (!tpl) return;
+  const d = tpl.defaults || {};
+  const cs = tpl.crop_stitch || {};
+  if (d.denoise !== undefined) $("inpDenoise").value = d.denoise;
+  if (d.lora_strength !== undefined) $("inpLoraStr").value = d.lora_strength;
+  if (d.num_seeds !== undefined) $("inpNumSeeds").value = d.num_seeds;
+  if (d.seed !== undefined) $("inpSeeds").value = d.seed;
+  if (cs.work_size !== undefined) $("inpWorkSize").value = cs.work_size;
+  if (cs.context_mult !== undefined) $("inpContextMult").value = cs.context_mult;
+  if (tpl.stage_type) $("selTargetStatus").value = tpl.stage_type;
+}
+
+async function refreshComfyModels() {
+  const res = await api("/api/comfy/models");
+  state.comfyModels = res;
+  const pill = $("comfyStatusPill");
+  if (res.connected) {
+    pill.textContent = `ComfyUI: 接続OK`;
+    pill.classList.remove("offline");
+    pill.classList.add("online");
+    $("comfyConnMsg").textContent = `接続OK: ${res.comfy_url} (Checkpoints: ${res.ckpts.length}, LoRAs: ${res.loras.length})`;
+  } else {
+    pill.textContent = `ComfyUI: 未接続`;
+    pill.classList.remove("online");
+    pill.classList.add("offline");
+    $("comfyConnMsg").textContent = `未接続 (${res.comfy_url}): ${res.error}`;
+  }
+
+  const fillSelect = (id, list, fallback) => {
+    const sel = $(id);
+    sel.innerHTML = `<option value="">(テンプレート既定値を使用)</option>`;
+    for (const item of list || []) {
+      const opt = document.createElement("option");
+      opt.value = item;
+      opt.textContent = item;
+      sel.appendChild(opt);
+    }
+    if (fallback && list?.includes(fallback)) sel.value = fallback;
+  };
+  fillSelect("selCkpt", res.ckpts, "");
+  fillSelect("selLora", res.loras, "");
+}
+
+function collectBatchParams() {
+  const rawSeeds = $("inpSeeds").value.trim();
+  const params = {
+    denoise: Number($("inpDenoise").value),
+    lora_strength: Number($("inpLoraStr").value),
+    num_seeds: Number($("inpNumSeeds").value),
+    work_size: Number($("inpWorkSize").value),
+    context_mult: Number($("inpContextMult").value),
+    extra_positive: $("inpExtraPos").value.trim(),
+    extra_negative: $("inpExtraNeg").value.trim(),
+  };
+  if ($("selCkpt").value) params.ckpt_name = $("selCkpt").value;
+  if ($("selLora").value) params.lora_name = $("selLora").value;
+  if (rawSeeds.includes(",")) {
+    params.seeds = rawSeeds.split(",").map((s) => Number(s.trim())).filter((n) => !Number.isNaN(n));
+  } else if (rawSeeds) {
+    params.seed = Number(rawSeeds);
+  }
+  return params;
+}
+
+async function submitComfyJob({ templateName, assetIds = null, targetStatus = null }) {
+  if (!state.currentProjectId) return;
+  const body = {
+    project_id: state.currentProjectId,
+    template_name: templateName,
+    asset_ids: assetIds,
+    target_status: targetStatus,
+    params: collectBatchParams(),
+  };
+  const job = await api("/api/jobs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  showToast(`ジョブ #${job.id} を開始しました (${job.total} ステップ)`);
+  startPollingJob(job.id);
+}
+
+function startPollingJob(jobId) {
+  state.activeJobId = jobId;
+  $("jobBanner").classList.remove("hidden");
+  clearInterval(state.pollTimer);
+  const poll = async () => {
+    try {
+      const job = await api(`/api/jobs/${jobId}`);
+      $("jobBannerText").textContent = `ジョブ #${job.id} (${job.template_name}): ${job.message || job.status}`;
+      $("jobBannerProgress").textContent = `${job.progress} / ${job.total}`;
+      const pct = job.total > 0 ? Math.min(100, Math.round((job.progress / job.total) * 100)) : 0;
+      $("jobProgressFill").style.width = `${pct}%`;
+      if (["completed", "completed_with_errors", "failed"].includes(job.status)) {
+        clearInterval(state.pollTimer);
+        showToast(`ジョブ #${job.id} 終了: ${job.message}`, 4500);
+        setTimeout(() => $("jobBanner").classList.add("hidden"), 5000);
+        await loadProjects(state.currentProjectId);
+        if (state.currentAsset && !$("detailView").classList.contains("hidden")) {
+          state.currentAsset = await api(`/api/assets/${state.currentAsset.id}`);
+          renderDetail();
+        }
+      }
+    } catch (_) {
+      clearInterval(state.pollTimer);
+    }
+  };
+  poll();
+  state.pollTimer = setInterval(poll, 1200);
+}
+
+// --- Event Bindings ---
+
+function bindEvents() {
+  $("projectSelect").addEventListener("change", (e) => {
+    state.currentProjectId = Number(e.target.value);
+    const proj = state.projects.find((p) => p.id === state.currentProjectId);
+    updateMonitorBar(proj);
+    loadAssets();
+  });
+
+  // Monitor bar click -> quick status filter
+  document.querySelectorAll(".stat-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const st = chip.dataset.status;
+      $("fltStatus").value = st;
+      if (st === "auto_adopted" || st === "all") {
+        $("chkRepairOnly").checked = false;
+      }
+      document.querySelectorAll(".stat-chip").forEach((c) => c.classList.remove("active"));
+      chip.classList.add("active");
+      loadAssets();
+    });
+  });
+
+  for (const id of ["chkRepairOnly", "fltStatus", "fltFacing", "fltFraming", "fltCamera", "fltRound", "chkManualOnly"]) {
+    $(id).addEventListener("change", loadAssets);
+  }
+  $("inpSearch").addEventListener("input", () => {
+    clearTimeout(bindEvents._st);
+    bindEvents._st = setTimeout(loadAssets, 250);
+  });
+  $("btnRefresh").addEventListener("click", () => loadProjects(state.currentProjectId));
+
+  // Detail nav & decisions
+  $("btnBackToGrid").addEventListener("click", closeDetail);
+  $("btnPrevAsset").addEventListener("click", () => openDetailAt(state.currentAssetIndex - 1));
+  $("btnNextAsset").addEventListener("click", () => openDetailAt(state.currentAssetIndex + 1));
+
+  document.querySelectorAll(".btn-decision").forEach((btn) => {
+    btn.addEventListener("click", () => applyDecision(btn.dataset.decision));
+  });
+
+  // Compare modes & overlays
+  document.querySelectorAll("#compareModeGroup .btn-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.compareMode = btn.dataset.mode;
+      document.querySelectorAll("#compareModeGroup .btn-tab").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      renderCompareStage();
+    });
+  });
+
+  document.querySelectorAll(".overlay-controls .btn-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.overlayLayer = btn.dataset.overlay;
+      document.querySelectorAll(".overlay-controls .btn-chip").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      updateOverlayImage();
+    });
+  });
+  $("rngOverlayOpacity").addEventListener("input", updateOverlayImage);
+
+  // PSD round-trip
+  $("btnDownloadPsd").addEventListener("click", downloadCurrentPsd);
+  const dz = $("psdDropZone");
+  dz.addEventListener("click", () => $("inpPsdFile").click());
+  dz.addEventListener("dragover", (e) => { e.preventDefault(); dz.classList.add("dragover"); });
+  dz.addEventListener("dragleave", () => dz.classList.remove("dragover"));
+  dz.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dz.classList.remove("dragover");
+    const file = e.dataTransfer.files?.[0];
+    if (file) uploadPsdFile(file);
+  });
+  $("inpPsdFile").addEventListener("change", (e) => {
+    const file = e.target.files?.[0];
+    if (file) uploadPsdFile(file);
+    e.target.value = "";
+  });
+
+  // Single PNG fallback
+  document.querySelectorAll(".png-slot input[type=file]").forEach((inp) => {
+    inp.addEventListener("change", (e) => {
+      const f = e.target.files?.[0];
+      if (f) uploadSingleLayerPng(inp.dataset.layer, f);
+      e.target.value = "";
+    });
+  });
+
+  // Single-asset ComfyUI execution
+  $("btnSingleReErase").addEventListener("click", () => {
+    if (!state.currentAsset) return;
+    const tpl = state.templates.find((t) => t.stage_type === "re_erase")?.name || "braid_re_erase";
+    submitComfyJob({ templateName: tpl, assetIds: [state.currentAsset.id] });
+  });
+  $("btnSingleReAdd").addEventListener("click", () => {
+    if (!state.currentAsset) return;
+    const tpl = state.templates.find((t) => t.stage_type === "re_add")?.name || "braid_re_add";
+    submitComfyJob({ templateName: tpl, assetIds: [state.currentAsset.id] });
+  });
+
+  // Save metadata / note
+  $("btnSaveMeta").addEventListener("click", async () => {
+    if (!state.currentAsset) return;
+    state.currentAsset = await api(`/api/assets/${state.currentAsset.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        facing: $("inpDetFacing").value.trim(),
+        framing: $("inpDetFraming").value.trim(),
+        camera_angle: $("inpDetCamera").value.trim(),
+        note: $("inpDetNote").value,
+      }),
+    });
+    showToast("メタデータ・メモを保存しました");
+    renderDetail();
+  });
+
+  // Modals open/close
+  document.querySelectorAll(".btn-close").forEach((b) => {
+    b.addEventListener("click", () => $(b.dataset.close).classList.add("hidden"));
+  });
+
+  $("btnOpenImport").addEventListener("click", async () => {
+    $("modalImport").classList.remove("hidden");
+    $("impFeedback").classList.add("hidden");
+    const sug = await api(`/api/projects/suggest-name?base_character=${encodeURIComponent($("impBaseChar").value)}`);
+    $("impProjName").value = sug.suggested_name;
+  });
+
+  $("btnSuggestName").addEventListener("click", async () => {
+    const sug = await api(`/api/projects/suggest-name?base_character=${encodeURIComponent($("impBaseChar").value)}`);
+    $("impProjName").value = sug.suggested_name;
+  });
+
+  document.querySelectorAll("[data-imp-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-imp-tab]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      $("impTabPath").classList.toggle("hidden", btn.dataset.impTab !== "path");
+      $("impTabZip").classList.toggle("hidden", btn.dataset.impTab !== "zip");
+    });
+  });
+
+  $("btnRunImportPath").addEventListener("click", async () => {
+    const fb = $("impFeedback");
+    fb.textContent = "インポート中...";
+    fb.classList.remove("hidden");
+    try {
+      const res = await api("/api/projects/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          project_name: $("impProjName").value.trim(),
+          base_character: $("impBaseChar").value.trim(),
+          source_dir: $("impSourceDir").value.trim(),
+          confirmed_csv: $("impConfirmedCsv").value.trim(),
+          prep_csv: $("impPrepCsv").value.trim(),
+          batch_csv: $("impBatchCsv").value.trim(),
+          adopted_csv: $("impAdoptedCsv").value.trim(),
+        }),
+      });
+      fb.textContent = `取り込み完了: ${res.project.name} (${res.imported} 件取込 / ${res.skipped} 件スキップ)`;
+      await loadProjects(res.project.id);
+    } catch (err) {
+      fb.textContent = `エラー: ${err.message}`;
+    }
+  });
+
+  $("btnRunImportZip").addEventListener("click", async () => {
+    const file = $("impZipFile").files?.[0];
+    if (!file) return showToast("ZIP ファイルを選択してください");
+    const fb = $("impFeedback");
+    fb.textContent = "ZIP アップロード・展開中...";
+    fb.classList.remove("hidden");
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("project_name", $("impProjName").value.trim());
+    fd.append("base_character", $("impBaseChar").value.trim());
+    try {
+      const res = await api("/api/projects/import-zip", { method: "POST", body: fd });
+      fb.textContent = `取り込み完了: ${res.project.name} (${res.imported} 件取込 / ${res.skipped} 件スキップ)`;
+      await loadProjects(res.project.id);
+    } catch (err) {
+      fb.textContent = `エラー: ${err.message}`;
+    }
+  });
+
+  // Batch modal
+  const openBatch = async () => {
+    $("modalBatch").classList.remove("hidden");
+    if (state.currentProjectId) {
+      const jr = await api(`/api/projects/${state.currentProjectId}/jobs`);
+      const list = $("batchJobsList");
+      list.innerHTML = "";
+      for (const j of jr.jobs || []) {
+        const div = document.createElement("div");
+        div.className = "job-row";
+        div.innerHTML = `<span>#${j.id} ${j.template_name} [${j.status}]</span><span>${j.progress}/${j.total} ${j.message || ""}</span>`;
+        list.appendChild(div);
+      }
+    }
+  };
+  $("btnOpenBatch").addEventListener("click", openBatch);
+  $("comfyStatusPill").addEventListener("click", openBatch);
+  $("selTemplate").addEventListener("change", applyTemplateDefaults);
+
+  $("btnSaveComfyUrl").addEventListener("click", async () => {
+    await api("/api/comfy/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        comfy_url: $("inpComfyUrl").value.trim(),
+        auth_token: $("inpComfyToken").value.trim(),
+      }),
+    });
+    await refreshComfyModels();
+  });
+
+  $("btnRunBatchJob").addEventListener("click", async () => {
+    await submitComfyJob({
+      templateName: $("selTemplate").value,
+      targetStatus: $("selTargetStatus").value,
+    });
+    $("modalBatch").classList.add("hidden");
+  });
+
+  // Export modal
+  $("btnOpenExport").addEventListener("click", () => {
+    $("modalExport").classList.remove("hidden");
+    $("expFeedback").classList.add("hidden");
+  });
+
+  $("btnExportDir").addEventListener("click", async () => {
+    if (!state.currentProjectId) return;
+    const fb = $("expFeedback");
+    fb.textContent = "書き出し中...";
+    fb.classList.remove("hidden");
+    try {
+      const res = await api(`/api/projects/${state.currentProjectId}/export`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          output_dir: $("expOutputDir").value.trim(),
+          include_auto_adopted: $("expIncAuto").checked,
+          include_adopted: $("expIncAdopt").checked,
+          include_framing: $("expIncFraming").checked,
+          include_camera_angle: $("expIncCamera").checked,
+        }),
+      });
+      fb.textContent = `書き出し完了 (${res.exported_count} 枚)\n出力先: ${res.output_dir}\nCSV: ${res.manifest_path}`;
+    } catch (err) {
+      fb.textContent = `エラー: ${err.message}`;
+    }
+  });
+
+  $("btnExportZip").addEventListener("click", () => {
+    if (!state.currentProjectId) return;
+    const q = new URLSearchParams({
+      include_auto_adopted: String($("expIncAuto").checked),
+      include_adopted: String($("expIncAdopt").checked),
+      include_framing: String($("expIncFraming").checked),
+      include_camera_angle: String($("expIncCamera").checked),
+    });
+    window.location.href = `/api/projects/${state.currentProjectId}/export.zip?${q.toString()}`;
+  });
+
+  // PSD Help Modal
+  $("btnOpenPsdHelp").addEventListener("click", async () => {
+    const data = await api("/api/psd-help");
+    const tbody = $("psdHelpTableBody");
+    tbody.innerHTML = "";
+    for (const l of data.layers || []) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td><code>${l.name}</code></td><td>${l.description}</td><td>${l.kind === "mask" ? "白で塗りつぶした領域が処理対象" : "そのまま上描き"}</td>`;
+      tbody.appendChild(tr);
+    }
+    $("modalPsdHelp").classList.remove("hidden");
+  });
+
+  // Keyboard shortcuts in detail view (1-5 decisions, Left/Right nav)
+  window.addEventListener("keydown", (e) => {
+    if ($("detailView").classList.contains("hidden")) return;
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+    const map = { "1": "adopt", "2": "re_erase", "3": "re_add", "4": "manual_needed", "5": "ng" };
+    if (map[e.key]) {
+      e.preventDefault();
+      applyDecision(map[e.key]);
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      openDetailAt(state.currentAssetIndex - 1);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      openDetailAt(state.currentAssetIndex + 1);
+    }
+  });
+}
+
+async function init() {
+  bindEvents();
+  await loadComfyAndTemplates();
+  await loadProjects();
+}
+
+init();
