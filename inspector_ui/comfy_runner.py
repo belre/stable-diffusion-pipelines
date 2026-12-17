@@ -320,16 +320,18 @@ class ComfyJobManager:
         asset_ids: list[int] | None = None,
         target_status: str | None = None,
         auth_token: str = "",
+        task_key: str | None = None,
     ) -> dict[str, Any]:
+        tk = task_key or self.db.get_default_task_key(project_id)
         template = get_template(template_name, self.templates_dir)
         stage_type = str(template.get("stage_type", "re_add"))
         if asset_ids:
-            assets = [self.db.get_asset(aid, include_details=True) for aid in asset_ids]
+            assets = [self.db.get_asset(aid, include_details=True, task_key=tk) for aid in asset_ids]
             assets = [a for a in assets if a and a["project_id"] == project_id]
         else:
             st = target_status or stage_type
-            listed = self.db.list_assets(project_id=project_id, status=st, limit=10000)
-            assets = [self.db.get_asset(a["id"], include_details=True) for a in listed["items"]]
+            listed = self.db.list_assets(project_id=project_id, task_key=tk, status=st, limit=10000)
+            assets = [self.db.get_asset(a["id"], include_details=True, task_key=tk) for a in listed["items"]]
             assets = [a for a in assets if a]
 
         seeds = _resolve_seeds(params, template.get("defaults", {}))
@@ -344,15 +346,17 @@ class ComfyJobManager:
             project_id=project_id,
             job_type=stage_type,
             template_name=template_name,
-            params={**params, "seeds": seeds, "asset_count": len(assets)},
+            params={**params, "seeds": seeds, "asset_count": len(assets), "task_key": tk},
             total=total_steps,
             log_rel_path=log_rel,
+            task_key=tk,
         )
 
         self.executor.submit(
             self._run_job,
             job["id"],
             proj,
+            tk,
             template,
             assets,
             seeds,
@@ -367,6 +371,7 @@ class ComfyJobManager:
         self,
         job_id: int,
         proj: dict[str, Any],
+        task_key: str,
         template: dict[str, Any],
         assets: list[dict[str, Any]],
         seeds: list[int],
@@ -386,7 +391,7 @@ class ComfyJobManager:
             with log_path.open("a", encoding="utf-8") as lf:
                 lf.write(f"{line}\n")
 
-        self.db.update_job(job_id, status="running", message=f"開始: {len(assets)} 枚 × {len(seeds)} シード")
+        self.db.update_job(job_id, status="running", message=f"開始 [{task_key}]: {len(assets)} 枚 × {len(seeds)} シード")
         done = 0
         errors = 0
 
@@ -395,7 +400,7 @@ class ComfyJobManager:
                 aid = asset["id"]
                 active_layers = asset.get("active_layers", {})
                 if mask_layer not in active_layers:
-                    msg = f"[SKIP] asset#{aid} ({asset['orig_file_name']}): マスクレイヤー '{mask_layer}' が未登録"
+                    msg = f"[SKIP] asset#{aid} ({asset['orig_file_name']}): タスク '{task_key}' のマスク '{mask_layer}' が未登録"
                     write_log(msg)
                     done += len(seeds)
                     self.db.update_job(job_id, progress=done, message=msg)
@@ -431,7 +436,7 @@ class ComfyJobManager:
                             seed=sd,
                             auth_token=auth_token,
                         )
-                        out_path = rev_dir / f"r{next_round}_{stage_type}_s{sd}_j{job_id}.png"
+                        out_path = rev_dir / f"{task_key}_r{next_round}_{stage_type}_s{sd}_j{job_id}.png"
                         out_img.save(out_path)
                         rel_path = to_posix_rel(out_path, self.db.workspace_dir)
                         self.db.add_revision(
@@ -442,19 +447,19 @@ class ComfyJobManager:
                             round_no=next_round,
                             seed=sd,
                             template_name=template["name"],
-                            params={**params, "seed": sd, **meta},
+                            params={**params, "seed": sd, "task_key": task_key, **meta},
                             job_id=job_id,
                             set_as_current=(s_idx == 0),
                             set_as_pass1=(stage_type == "re_erase" and s_idx == 0),
+                            task_key=task_key,
                         )
-                        # After completion, move back to 'pending' so user reviews before next step
                         if s_idx == len(seeds) - 1:
-                            self.db.update_asset(aid, status="pending")
-                        msg = f"[OK] asset#{aid} ({asset['orig_file_name']}) seed={sd}"
+                            self.db.update_asset(aid, task_key=task_key, status="pending")
+                        msg = f"[OK] [{task_key}] asset#{aid} ({asset['orig_file_name']}) seed={sd}"
                         write_log(msg)
                     except Exception as exc:
                         errors += 1
-                        msg = f"[ERR] asset#{aid} seed={sd}: {exc}"
+                        msg = f"[ERR] [{task_key}] asset#{aid} seed={sd}: {exc}"
                         write_log(msg)
                     done += 1
                     self.db.update_job(job_id, progress=done, message=msg)

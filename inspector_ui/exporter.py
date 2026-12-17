@@ -22,6 +22,7 @@ def _safe_folder(val: str) -> str:
 def _collect_export_items(
     db: InspectorDB,
     project_id: int,
+    task_key: str | None = None,
     include_auto_adopted: bool = True,
     include_adopted: bool = True,
     include_framing: bool = True,
@@ -33,7 +34,7 @@ def _collect_export_items(
     if include_auto_adopted:
         statuses.add("auto_adopted")
 
-    listed = db.list_assets(project_id=project_id, limit=100000)
+    listed = db.list_assets(project_id=project_id, task_key=task_key, limit=100000)
     items: list[dict[str, Any]] = []
     seen_names: set[str] = set()
 
@@ -71,6 +72,7 @@ def _collect_export_items(
                     "file_name": out_name,
                     "orig_file_name": asset["orig_file_name"],
                     "asset_id": asset["id"],
+                    "task_key": asset.get("task_key", "braid"),
                     "status": asset["status"],
                     "source": asset["audit_bucket"] if not asset["is_repair_target"] else "repaired_adopted",
                     "facing": asset.get("facing", "unknown"),
@@ -92,6 +94,7 @@ def export_project_to_dir(
     db: InspectorDB,
     project_id: int,
     output_dir: str | Path | None = None,
+    task_key: str | None = None,
     include_auto_adopted: bool = True,
     include_adopted: bool = True,
     include_framing: bool = True,
@@ -112,6 +115,7 @@ def export_project_to_dir(
     items = _collect_export_items(
         db=db,
         project_id=project_id,
+        task_key=task_key,
         include_auto_adopted=include_auto_adopted,
         include_adopted=include_adopted,
         include_framing=include_framing,
@@ -144,6 +148,7 @@ def export_project_to_dir(
 def export_project_zip_bytes(
     db: InspectorDB,
     project_id: int,
+    task_key: str | None = None,
     include_auto_adopted: bool = True,
     include_adopted: bool = True,
     include_framing: bool = True,
@@ -157,6 +162,7 @@ def export_project_zip_bytes(
     items = _collect_export_items(
         db=db,
         project_id=project_id,
+        task_key=task_key,
         include_auto_adopted=include_auto_adopted,
         include_adopted=include_adopted,
         include_framing=include_framing,

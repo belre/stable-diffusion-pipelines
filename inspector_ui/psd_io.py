@@ -213,17 +213,18 @@ def _image_pixel_sha256(img: Image.Image, mode: str) -> str:
     return hashlib.sha256(arr.tobytes()).hexdigest()
 
 
-def build_asset_psd(db: InspectorDB, asset_id: int) -> tuple[bytes, str]:
-    """Generate a multi-layer working .psd bundle for the specified asset."""
-    asset = db.get_asset(asset_id, include_details=True)
+def build_asset_psd(db: InspectorDB, asset_id: int, task_key: str | None = None) -> tuple[bytes, str]:
+    """Generate a multi-layer working .psd bundle for the specified asset and target part task."""
+    asset = db.get_asset(asset_id, include_details=True, task_key=task_key)
     if not asset:
         raise KeyError(f"Asset {asset_id} not found")
+    tk = asset["task_key"]
 
     orig_path = db.resolve_path(asset["orig_rel_path"])
     orig_img = Image.open(orig_path).convert("RGBA")
     w, h = orig_img.size
 
-    # Choose base_before_edit: prefer pass1_rel_path if available, else current_rel_path
+    # Choose base_before_edit: prefer task's pass1_rel_path if available, else current_rel_path
     base_rel = asset.get("pass1_rel_path") or asset.get("current_rel_path") or asset["orig_rel_path"]
     base_path = db.resolve_path(base_rel)
     base_img = Image.open(base_path).convert("RGBA") if base_path.is_file() else orig_img.copy()
@@ -256,7 +257,7 @@ def build_asset_psd(db: InspectorDB, asset_id: int) -> tuple[bytes, str]:
 
     psd_bytes = write_multilayer_psd(layers, (w, h))
     stem = Path(asset["orig_file_name"]).stem
-    filename = f"{stem}_asset{asset_id}_work.psd"
+    filename = f"{stem}_asset{asset_id}_{tk}_work.psd"
     return psd_bytes, filename
 
 
@@ -287,14 +288,20 @@ def _iter_leaf_layers(group: Any):
             yield layer
 
 
-def import_asset_psd(db: InspectorDB, asset_id: int, psd_bytes: bytes) -> dict[str, Any]:
+def import_asset_psd(
+    db: InspectorDB,
+    asset_id: int,
+    psd_bytes: bytes,
+    task_key: str | None = None,
+) -> dict[str, Any]:
     """
     Parse an uploaded .psd file, detect changed masks / color hints / manual_edit,
-    and persist them as new layer versions / revisions in inspector_workspace.
+    and persist them as new layer versions / revisions under task_key.
     """
-    asset = db.get_asset(asset_id, include_details=True)
+    asset = db.get_asset(asset_id, include_details=True, task_key=task_key)
     if not asset:
         raise KeyError(f"Asset {asset_id} not found")
+    tk = asset["task_key"]
     proj = db.get_project(asset["project_id"])
     proj_dir = db.resolve_path(proj["storage_rel_dir"])
 
@@ -310,7 +317,7 @@ def import_asset_psd(db: InspectorDB, asset_id: int, psd_bytes: bytes) -> dict[s
     unrecognized_layers: list[str] = []
     manual_rev: dict[str, Any] | None = None
 
-    asset_layer_dir = proj_dir / "layers" / f"asset_{asset_id:05d}"
+    asset_layer_dir = proj_dir / "layers" / f"asset_{asset_id:05d}" / tk
     asset_layer_dir.mkdir(parents=True, exist_ok=True)
     asset_rev_dir = proj_dir / "revisions" / f"asset_{asset_id:05d}"
     asset_rev_dir.mkdir(parents=True, exist_ok=True)
@@ -330,12 +337,10 @@ def import_asset_psd(db: InspectorDB, asset_id: int, psd_bytes: bytes) -> dict[s
 
         alpha_np = np.array(comp_rgba.getchannel("A"), dtype=np.uint8)
         if int(alpha_np.max()) == 0:
-            # Completely transparent / untouched empty layer -> ignore
             skipped_unchanged.append(canonical)
             continue
 
         if canonical == "manual_edit":
-            # Composite onto base_before_edit so partial strokes over base work cleanly
             base_rel = asset.get("pass1_rel_path") or asset.get("current_rel_path") or asset["orig_rel_path"]
             base_rgba = Image.open(db.resolve_path(base_rel)).convert("RGBA")
             if base_rgba.size != canvas_size:
@@ -343,7 +348,7 @@ def import_asset_psd(db: InspectorDB, asset_id: int, psd_bytes: bytes) -> dict[s
             merged_rgb = Image.alpha_composite(base_rgba, comp_rgba).convert("RGB")
             next_round = int(asset.get("round_count", 0)) + 1
             existing_revs = len(asset.get("revisions", []))
-            out_path = asset_rev_dir / f"manual_r{next_round}_{existing_revs + 1}.png"
+            out_path = asset_rev_dir / f"{tk}_manual_r{next_round}_{existing_revs + 1}.png"
             merged_rgb.save(out_path)
             rel_path = to_posix_rel(out_path, db.workspace_dir)
             manual_rev = db.add_revision(
@@ -352,21 +357,20 @@ def import_asset_psd(db: InspectorDB, asset_id: int, psd_bytes: bytes) -> dict[s
                 rel_path=rel_path,
                 parent_rev_id=asset.get("current_rev_id"),
                 round_no=next_round,
-                params={"source": "psd_upload"},
+                params={"source": "psd_upload", "task_key": tk},
                 set_as_current=True,
+                task_key=tk,
             )
             continue
 
         kind = IMPORTABLE_LAYER_TYPES[canonical]
         if kind == "mask":
-            # Convert to grayscale L; if transparent pixels exist, treat transparent as black (0)
             rgb_np = np.array(comp_rgba.convert("RGB"), dtype=np.float32)
             luma = (0.299 * rgb_np[:, :, 0] + 0.587 * rgb_np[:, :, 1] + 0.114 * rgb_np[:, :, 2])
             mask_np = np.clip(luma * (alpha_np.astype(np.float32) / 255.0), 0, 255).astype(np.uint8)
             out_img = Image.fromarray(mask_np, mode="L")
             new_hash = hashlib.sha256(mask_np.tobytes()).hexdigest()
         else:
-            # Color hint: flatten onto base_before_edit if semi-transparent
             if int(alpha_np.min()) < 255:
                 base_rel = asset.get("pass1_rel_path") or asset["orig_rel_path"]
                 base_rgba = Image.open(db.resolve_path(base_rel)).convert("RGBA")
@@ -375,7 +379,6 @@ def import_asset_psd(db: InspectorDB, asset_id: int, psd_bytes: bytes) -> dict[s
                 out_img = comp_rgba.convert("RGB")
             new_hash = _image_pixel_sha256(out_img, "RGB")
 
-        # Compare against current active layer to avoid redundant versions
         prev_info = active_layers.get(canonical)
         if prev_info:
             prev_path = db.resolve_path(prev_info["rel_path"])
@@ -385,7 +388,6 @@ def import_asset_psd(db: InspectorDB, asset_id: int, psd_bytes: bytes) -> dict[s
                     skipped_unchanged.append(canonical)
                     continue
         else:
-            # If no previous layer existed and mask is all-black, skip
             if kind == "mask" and int(np.array(out_img).max()) == 0:
                 skipped_unchanged.append(canonical)
                 continue
@@ -401,11 +403,12 @@ def import_asset_psd(db: InspectorDB, asset_id: int, psd_bytes: bytes) -> dict[s
             source="psd_upload",
             sha256=new_hash,
             mark_manual=True,
+            task_key=tk,
         )
         updated_layers.append(saved)
 
     return {
-        "asset": db.get_asset(asset_id, include_details=True),
+        "asset": db.get_asset(asset_id, include_details=True, task_key=tk),
         "updated_layers": updated_layers,
         "manual_revision": manual_rev,
         "skipped_unchanged": skipped_unchanged,
@@ -418,11 +421,13 @@ def save_single_layer_png(
     asset_id: int,
     layer_type: str,
     png_bytes: bytes,
+    task_key: str | None = None,
 ) -> dict[str, Any]:
     """Fallback sub-view upload: replace a single layer or manual_edit directly from PNG."""
-    asset = db.get_asset(asset_id, include_details=True)
+    asset = db.get_asset(asset_id, include_details=True, task_key=task_key)
     if not asset:
         raise KeyError(f"Asset {asset_id} not found")
+    tk = asset["task_key"]
     proj = db.get_project(asset["project_id"])
     proj_dir = db.resolve_path(proj["storage_rel_dir"])
     orig_size = Image.open(db.resolve_path(asset["orig_rel_path"])).size
@@ -436,7 +441,7 @@ def save_single_layer_png(
         asset_rev_dir.mkdir(parents=True, exist_ok=True)
         next_round = int(asset.get("round_count", 0)) + 1
         existing_revs = len(asset.get("revisions", []))
-        out_path = asset_rev_dir / f"manual_r{next_round}_{existing_revs + 1}.png"
+        out_path = asset_rev_dir / f"{tk}_manual_r{next_round}_{existing_revs + 1}.png"
         img.convert("RGB").save(out_path)
         rel_path = to_posix_rel(out_path, db.workspace_dir)
         rev = db.add_revision(
@@ -445,10 +450,11 @@ def save_single_layer_png(
             rel_path=rel_path,
             parent_rev_id=asset.get("current_rev_id"),
             round_no=next_round,
-            params={"source": "png_upload"},
+            params={"source": "png_upload", "task_key": tk},
             set_as_current=True,
+            task_key=tk,
         )
-        return {"asset": db.get_asset(asset_id, include_details=True), "manual_revision": rev}
+        return {"asset": db.get_asset(asset_id, include_details=True, task_key=tk), "manual_revision": rev}
 
     if layer_type not in IMPORTABLE_LAYER_TYPES:
         raise ValueError(f"Unsupported layer_type: {layer_type}")
@@ -459,7 +465,7 @@ def save_single_layer_png(
     prev_info = asset.get("active_layers", {}).get(layer_type)
     next_ver = (int(prev_info["version_no"]) + 1) if prev_info else 1
 
-    asset_layer_dir = proj_dir / "layers" / f"asset_{asset_id:05d}"
+    asset_layer_dir = proj_dir / "layers" / f"asset_{asset_id:05d}" / tk
     asset_layer_dir.mkdir(parents=True, exist_ok=True)
     out_path = asset_layer_dir / f"{layer_type}_v{next_ver}.png"
     out_img.save(out_path)
@@ -471,5 +477,6 @@ def save_single_layer_png(
         source="png_upload",
         sha256=new_hash,
         mark_manual=True,
+        task_key=tk,
     )
-    return {"asset": db.get_asset(asset_id, include_details=True), "layer": layer_rec}
+    return {"asset": db.get_asset(asset_id, include_details=True, task_key=tk), "layer": layer_rec}

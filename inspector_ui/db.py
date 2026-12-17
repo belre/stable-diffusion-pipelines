@@ -97,10 +97,37 @@ CREATE TABLE IF NOT EXISTS assets (
 CREATE INDEX IF NOT EXISTS idx_assets_project_status ON assets(project_id, status);
 CREATE INDEX IF NOT EXISTS idx_assets_project_meta ON assets(project_id, facing, framing, camera_angle);
 
+CREATE TABLE IF NOT EXISTS repair_tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    task_key TEXT NOT NULL,
+    label TEXT NOT NULL,
+    erase_template TEXT NOT NULL DEFAULT 'braid_re_erase',
+    add_template TEXT NOT NULL DEFAULT 'braid_re_add',
+    config_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    UNIQUE(project_id, task_key)
+);
+
+CREATE TABLE IF NOT EXISTS asset_task_states (
+    asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    task_key TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    is_repair_target INTEGER NOT NULL DEFAULT 1,
+    pass1_rev_id INTEGER,
+    round_count INTEGER NOT NULL DEFAULT 0,
+    has_manual_edit INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(asset_id, task_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ats_task_status ON asset_task_states(task_key, status);
+
 CREATE TABLE IF NOT EXISTS asset_revisions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
     parent_rev_id INTEGER,
+    task_key TEXT NOT NULL DEFAULT 'braid',
     stage TEXT NOT NULL,
     round_no INTEGER NOT NULL DEFAULT 0,
     seed INTEGER,
@@ -116,6 +143,7 @@ CREATE INDEX IF NOT EXISTS idx_revisions_asset ON asset_revisions(asset_id, id);
 CREATE TABLE IF NOT EXISTS asset_layers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    task_key TEXT NOT NULL DEFAULT 'braid',
     layer_type TEXT NOT NULL,
     version_no INTEGER NOT NULL DEFAULT 1,
     source TEXT NOT NULL DEFAULT 'import',
@@ -125,11 +153,12 @@ CREATE TABLE IF NOT EXISTS asset_layers (
     created_at TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_layers_asset_active ON asset_layers(asset_id, layer_type, is_active);
+CREATE INDEX IF NOT EXISTS idx_layers_asset_active ON asset_layers(asset_id, task_key, layer_type, is_active);
 
 CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    task_key TEXT NOT NULL DEFAULT 'braid',
     job_type TEXT NOT NULL,
     template_name TEXT NOT NULL DEFAULT '',
     params_json TEXT NOT NULL DEFAULT '{}',
@@ -178,6 +207,42 @@ class InspectorDB:
     def _init_schema(self) -> None:
         with self.session() as conn:
             conn.executescript(SCHEMA_SQL)
+            self._migrate_legacy(conn)
+
+    def _migrate_legacy(self, conn: sqlite3.Connection) -> None:
+        """Safely upgrade existing Phase 1 DBs without data loss."""
+        for table in ("asset_revisions", "asset_layers", "jobs"):
+            cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+            if "task_key" not in cols:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN task_key TEXT NOT NULL DEFAULT 'braid'")
+
+        # Ensure every existing project has at least one repair_task and backfilled asset_task_states
+        projects = conn.execute("SELECT id, created_at FROM projects").fetchall()
+        for p in projects:
+            pid = p["id"]
+            has_task = conn.execute("SELECT 1 FROM repair_tasks WHERE project_id = ? LIMIT 1", (pid,)).fetchone()
+            if not has_task:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO repair_tasks(project_id, task_key, label, erase_template, add_template, config_json, created_at)
+                    VALUES (?, 'braid', 'braid (髪飾り)', 'braid_re_erase', 'braid_re_add', ?, ?)
+                    """,
+                    (
+                        pid,
+                        json.dumps({"work_size": 768, "context_mult": 3.2, "erase_denoise": 0.82, "add_denoise": 0.60, "lora_strength": 0.95}),
+                        p["created_at"],
+                    ),
+                )
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO asset_task_states(
+                    asset_id, task_key, status, is_repair_target, pass1_rev_id, round_count, has_manual_edit, updated_at
+                )
+                SELECT id, 'braid', status, is_repair_target, pass1_rev_id, round_count, has_manual_edit, updated_at
+                FROM assets WHERE project_id = ?
+                """,
+                (pid,),
+            )
 
     def resolve_path(self, rel_path: str) -> Path:
         """Resolve a stored POSIX relative path safely inside workspace_dir."""
@@ -202,7 +267,7 @@ class InspectorDB:
                 (key, value),
             )
 
-    # --- Projects ---
+    # --- Projects & Repair Tasks ---
 
     def suggest_next_project_name(self, base_character: str) -> tuple[str, str]:
         base = slugify(base_character or "character")
@@ -226,6 +291,8 @@ class InspectorDB:
         base_character: str = "",
         revision_label: str = "",
         config: dict[str, Any] | None = None,
+        default_task_key: str = "braid",
+        default_task_label: str = "braid (髪飾り)",
     ) -> dict[str, Any]:
         clean_name = name.strip()
         if not clean_name:
@@ -243,6 +310,7 @@ class InspectorDB:
             (storage_dir / sub).mkdir(parents=True, exist_ok=True)
         storage_rel = to_posix_rel(storage_dir, self.workspace_dir)
         now = utc_now_iso()
+        tkey = slugify(default_task_key or "braid")
 
         with self.session() as conn:
             cur = conn.execute(
@@ -253,49 +321,196 @@ class InspectorDB:
                 (slug, clean_name, base_char, revision_label, storage_rel, json.dumps(config or {}, ensure_ascii=False), now),
             )
             pid = int(cur.lastrowid)
+            conn.execute(
+                """
+                INSERT INTO repair_tasks(project_id, task_key, label, erase_template, add_template, config_json, created_at)
+                VALUES (?, ?, ?, 'braid_re_erase', 'braid_re_add', ?, ?)
+                """,
+                (
+                    pid,
+                    tkey,
+                    default_task_label or tkey,
+                    json.dumps({"work_size": 768, "context_mult": 3.2, "erase_denoise": 0.82, "add_denoise": 0.60, "lora_strength": 0.95}),
+                    now,
+                ),
+            )
         return self.get_project(pid)
 
-    def get_project(self, project_id: int) -> dict[str, Any] | None:
+    def _task_stats(self, conn: sqlite3.Connection, project_id: int, task_key: str) -> dict[str, Any]:
+        counts = {s: 0 for s in VALID_STATUSES}
+        rows = conn.execute(
+            """
+            SELECT COALESCE(ats.status, a.status) AS st, COUNT(*) AS cnt
+            FROM assets a
+            LEFT JOIN asset_task_states ats ON ats.asset_id = a.id AND ats.task_key = ?
+            WHERE a.project_id = ?
+            GROUP BY st
+            """,
+            (task_key, project_id),
+        ).fetchall()
+        total = 0
+        for r in rows:
+            st = r["st"]
+            cnt = int(r["cnt"])
+            counts[st] = cnt
+            total += cnt
+        repair_cnt = conn.execute(
+            """
+            SELECT COUNT(*) AS cnt
+            FROM assets a
+            LEFT JOIN asset_task_states ats ON ats.asset_id = a.id AND ats.task_key = ?
+            WHERE a.project_id = ? AND COALESCE(ats.is_repair_target, a.is_repair_target) = 1
+            """,
+            (task_key, project_id),
+        ).fetchone()["cnt"]
+        return {"total": total, "repair_targets": int(repair_cnt), "by_status": counts}
+
+    def list_tasks(self, project_id: int) -> list[dict[str, Any]]:
+        with self.session() as conn:
+            rows = conn.execute(
+                "SELECT * FROM repair_tasks WHERE project_id = ? ORDER BY id ASC",
+                (project_id,),
+            ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["config"] = json.loads(d.pop("config_json", "{}") or "{}")
+                d["stats"] = self._task_stats(conn, project_id, d["task_key"])
+                out.append(d)
+            return out
+
+    def create_task(
+        self,
+        project_id: int,
+        task_key: str,
+        label: str = "",
+        erase_template: str = "braid_re_erase",
+        add_template: str = "braid_re_add",
+        config: dict[str, Any] | None = None,
+        initial_status_mode: str = "pending_all",
+    ) -> dict[str, Any]:
+        tkey = slugify(task_key)
+        tlabel = (label or tkey).strip()
+        now = utc_now_iso()
+        cfg = {
+            "work_size": 768,
+            "context_mult": 3.0,
+            "erase_denoise": 0.80,
+            "add_denoise": 0.62,
+            "lora_strength": 0.90,
+            **(config or {}),
+        }
+        with self.session() as conn:
+            conn.execute(
+                """
+                INSERT INTO repair_tasks(project_id, task_key, label, erase_template, add_template, config_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (project_id, tkey, tlabel, erase_template, add_template, json.dumps(cfg, ensure_ascii=False), now),
+            )
+            # Initialize per-asset states for this new target part
+            assets = conn.execute("SELECT id, is_repair_target, status FROM assets WHERE project_id = ?", (project_id,)).fetchall()
+            for a in assets:
+                if initial_status_mode == "inherit_auto_adopted" and a["is_repair_target"] == 0:
+                    st, is_rep = "auto_adopted", 0
+                else:
+                    st, is_rep = "pending", 1
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO asset_task_states(
+                        asset_id, task_key, status, is_repair_target, pass1_rev_id, round_count, has_manual_edit, updated_at
+                    ) VALUES (?, ?, ?, ?, NULL, 0, 0, ?)
+                    """,
+                    (a["id"], tkey, st, is_rep, now),
+                )
+        for t in self.list_tasks(project_id):
+            if t["task_key"] == tkey:
+                return t
+        raise RuntimeError(f"Failed to create task {tkey}")
+
+    def update_task(
+        self,
+        project_id: int,
+        task_key: str,
+        label: str | None = None,
+        erase_template: str | None = None,
+        add_template: str | None = None,
+        config: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        with self.session() as conn:
+            row = conn.execute(
+                "SELECT * FROM repair_tasks WHERE project_id = ? AND task_key = ?",
+                (project_id, task_key),
+            ).fetchone()
+            if not row:
+                return None
+            cur_cfg = json.loads(row["config_json"] or "{}")
+            if config is not None:
+                cur_cfg.update(config)
+            conn.execute(
+                """
+                UPDATE repair_tasks
+                SET label = ?, erase_template = ?, add_template = ?, config_json = ?
+                WHERE project_id = ? AND task_key = ?
+                """,
+                (
+                    label if label is not None else row["label"],
+                    erase_template if erase_template is not None else row["erase_template"],
+                    add_template if add_template is not None else row["add_template"],
+                    json.dumps(cur_cfg, ensure_ascii=False),
+                    project_id,
+                    task_key,
+                ),
+            )
+        for t in self.list_tasks(project_id):
+            if t["task_key"] == task_key:
+                return t
+        return None
+
+    def get_default_task_key(self, project_id: int) -> str:
+        with self.session() as conn:
+            row = conn.execute(
+                "SELECT task_key FROM repair_tasks WHERE project_id = ? ORDER BY id ASC LIMIT 1",
+                (project_id,),
+            ).fetchone()
+            return str(row["task_key"]) if row else "braid"
+
+    def get_project(self, project_id: int, task_key: str | None = None) -> dict[str, Any] | None:
         with self.session() as conn:
             row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
             if not row:
                 return None
-            return self._enrich_project(conn, dict(row))
+            return self._enrich_project(conn, dict(row), task_key=task_key)
 
-    def get_project_by_slug(self, slug: str) -> dict[str, Any] | None:
+    def get_project_by_slug(self, slug: str, task_key: str | None = None) -> dict[str, Any] | None:
         with self.session() as conn:
             row = conn.execute("SELECT * FROM projects WHERE slug = ?", (slug,)).fetchone()
             if not row:
                 return None
-            return self._enrich_project(conn, dict(row))
+            return self._enrich_project(conn, dict(row), task_key=task_key)
 
     def list_projects(self) -> list[dict[str, Any]]:
         with self.session() as conn:
             rows = conn.execute("SELECT * FROM projects ORDER BY id DESC").fetchall()
             return [self._enrich_project(conn, dict(r)) for r in rows]
 
-    def _enrich_project(self, conn: sqlite3.Connection, proj: dict[str, Any]) -> dict[str, Any]:
+    def _enrich_project(self, conn: sqlite3.Connection, proj: dict[str, Any], task_key: str | None = None) -> dict[str, Any]:
         proj["config"] = json.loads(proj.pop("config_json", "{}") or "{}")
-        counts = {s: 0 for s in VALID_STATUSES}
-        rows = conn.execute(
-            "SELECT status, COUNT(*) AS cnt FROM assets WHERE project_id = ? GROUP BY status",
+        trows = conn.execute(
+            "SELECT * FROM repair_tasks WHERE project_id = ? ORDER BY id ASC",
             (proj["id"],),
         ).fetchall()
-        total = 0
-        for r in rows:
-            st = r["status"]
-            cnt = int(r["cnt"])
-            counts[st] = cnt
-            total += cnt
-        repair_cnt = conn.execute(
-            "SELECT COUNT(*) AS cnt FROM assets WHERE project_id = ? AND is_repair_target = 1",
-            (proj["id"],),
-        ).fetchone()["cnt"]
-        proj["stats"] = {
-            "total": total,
-            "repair_targets": int(repair_cnt),
-            "by_status": counts,
-        }
+        tasks = []
+        for tr in trows:
+            td = dict(tr)
+            td["config"] = json.loads(td.pop("config_json", "{}") or "{}")
+            td["stats"] = self._task_stats(conn, proj["id"], td["task_key"])
+            tasks.append(td)
+        proj["tasks"] = tasks
+        active_tk = task_key or (tasks[0]["task_key"] if tasks else "braid")
+        proj["active_task_key"] = active_tk
+        matched = next((t for t in tasks if t["task_key"] == active_tk), None)
+        proj["stats"] = matched["stats"] if matched else self._task_stats(conn, proj["id"], active_tk)
         return proj
 
     # --- Assets & Revisions & Layers ---
@@ -314,8 +529,10 @@ class InspectorDB:
         head_scale: float | None = None,
         extra_meta: dict[str, Any] | None = None,
         status: str = "pending",
+        task_key: str | None = None,
     ) -> int:
         now = utc_now_iso()
+        tk = task_key or self.get_default_task_key(project_id)
         with self.session() as conn:
             cur = conn.execute(
                 """
@@ -341,7 +558,32 @@ class InspectorDB:
                     now,
                 ),
             )
-            return int(cur.lastrowid)
+            aid = int(cur.lastrowid)
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO asset_task_states(
+                    asset_id, task_key, status, is_repair_target, pass1_rev_id, round_count, has_manual_edit, updated_at
+                ) VALUES (?, ?, ?, ?, NULL, 0, 0, ?)
+                """,
+                (aid, tk, status, 1 if is_repair_target else 0, now),
+            )
+            return aid
+
+    def _ensure_task_state_row(self, conn: sqlite3.Connection, asset_id: int, task_key: str) -> None:
+        exists = conn.execute(
+            "SELECT 1 FROM asset_task_states WHERE asset_id = ? AND task_key = ?",
+            (asset_id, task_key),
+        ).fetchone()
+        if not exists:
+            now = utc_now_iso()
+            conn.execute(
+                """
+                INSERT INTO asset_task_states(
+                    asset_id, task_key, status, is_repair_target, pass1_rev_id, round_count, has_manual_edit, updated_at
+                ) VALUES (?, ?, 'pending', 1, NULL, 0, 0, ?)
+                """,
+                (asset_id, task_key, now),
+            )
 
     def add_revision(
         self,
@@ -356,19 +598,21 @@ class InspectorDB:
         job_id: int | None = None,
         set_as_current: bool = True,
         set_as_pass1: bool = False,
+        task_key: str = "braid",
     ) -> dict[str, Any]:
         now = utc_now_iso()
         with self.session() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO asset_revisions(
-                    asset_id, parent_rev_id, stage, round_no, seed, rel_path,
+                    asset_id, parent_rev_id, task_key, stage, round_no, seed, rel_path,
                     template_name, params_json, job_id, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     asset_id,
                     parent_rev_id,
+                    task_key,
                     stage,
                     round_no,
                     seed,
@@ -380,6 +624,8 @@ class InspectorDB:
                 ),
             )
             rev_id = int(cur.lastrowid)
+
+            # Update shared asset fields (current_rev_id is shared across tasks so next task builds on latest!)
             updates = ["updated_at = ?"]
             vals: list[Any] = [now]
             if set_as_current:
@@ -395,6 +641,25 @@ class InspectorDB:
                 vals.append(round_no)
             vals.append(asset_id)
             conn.execute(f"UPDATE assets SET {', '.join(updates)} WHERE id = ?", vals)
+
+            # Update per-task state
+            self._ensure_task_state_row(conn, asset_id, task_key)
+            t_updates = ["updated_at = ?"]
+            t_vals: list[Any] = [now]
+            if set_as_pass1 or stage in ("pass1", "re_erase"):
+                t_updates.append("pass1_rev_id = ?")
+                t_vals.append(rev_id)
+            if stage == "manual_edit":
+                t_updates.append("has_manual_edit = 1")
+            if round_no > 0:
+                t_updates.append("round_count = MAX(round_count, ?)")
+                t_vals.append(round_no)
+            t_vals.extend([asset_id, task_key])
+            conn.execute(
+                f"UPDATE asset_task_states SET {', '.join(t_updates)} WHERE asset_id = ? AND task_key = ?",
+                t_vals,
+            )
+
             row = conn.execute("SELECT * FROM asset_revisions WHERE id = ?", (rev_id,)).fetchone()
             return self._format_revision(dict(row))
 
@@ -406,50 +671,59 @@ class InspectorDB:
         source: str = "import",
         sha256: str = "",
         mark_manual: bool = False,
+        task_key: str = "braid",
     ) -> dict[str, Any]:
         if layer_type not in VALID_LAYER_TYPES:
             raise ValueError(f"Unsupported layer_type: {layer_type}")
         now = utc_now_iso()
         with self.session() as conn:
             max_v = conn.execute(
-                "SELECT COALESCE(MAX(version_no), 0) AS mv FROM asset_layers WHERE asset_id = ? AND layer_type = ?",
-                (asset_id, layer_type),
+                "SELECT COALESCE(MAX(version_no), 0) AS mv FROM asset_layers WHERE asset_id = ? AND task_key = ? AND layer_type = ?",
+                (asset_id, task_key, layer_type),
             ).fetchone()["mv"]
             conn.execute(
-                "UPDATE asset_layers SET is_active = 0 WHERE asset_id = ? AND layer_type = ?",
-                (asset_id, layer_type),
+                "UPDATE asset_layers SET is_active = 0 WHERE asset_id = ? AND task_key = ? AND layer_type = ?",
+                (asset_id, task_key, layer_type),
             )
             cur = conn.execute(
                 """
                 INSERT INTO asset_layers(
-                    asset_id, layer_type, version_no, source, rel_path, sha256, is_active, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+                    asset_id, task_key, layer_type, version_no, source, rel_path, sha256, is_active, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
                 """,
-                (asset_id, layer_type, int(max_v) + 1, source, rel_path, sha256, now),
+                (asset_id, task_key, layer_type, int(max_v) + 1, source, rel_path, sha256, now),
             )
             layer_id = int(cur.lastrowid)
             if mark_manual or source in ("psd_upload", "png_upload"):
+                conn.execute("UPDATE assets SET has_manual_edit = 1, updated_at = ? WHERE id = ?", (now, asset_id))
+                self._ensure_task_state_row(conn, asset_id, task_key)
                 conn.execute(
-                    "UPDATE assets SET has_manual_edit = 1, updated_at = ? WHERE id = ?",
-                    (now, asset_id),
+                    "UPDATE asset_task_states SET has_manual_edit = 1, updated_at = ? WHERE asset_id = ? AND task_key = ?",
+                    (now, asset_id, task_key),
                 )
             row = conn.execute("SELECT * FROM asset_layers WHERE id = ?", (layer_id,)).fetchone()
             return dict(row)
 
-    def get_active_layers(self, asset_id: int) -> dict[str, dict[str, Any]]:
+    def get_active_layers(self, asset_id: int, task_key: str = "braid") -> dict[str, dict[str, Any]]:
         with self.session() as conn:
             rows = conn.execute(
-                "SELECT * FROM asset_layers WHERE asset_id = ? AND is_active = 1",
-                (asset_id,),
+                "SELECT * FROM asset_layers WHERE asset_id = ? AND task_key = ? AND is_active = 1",
+                (asset_id, task_key),
             ).fetchall()
             return {r["layer_type"]: dict(r) for r in rows}
 
-    def list_layer_history(self, asset_id: int) -> list[dict[str, Any]]:
+    def list_layer_history(self, asset_id: int, task_key: str | None = None) -> list[dict[str, Any]]:
         with self.session() as conn:
-            rows = conn.execute(
-                "SELECT * FROM asset_layers WHERE asset_id = ? ORDER BY layer_type, version_no DESC",
-                (asset_id,),
-            ).fetchall()
+            if task_key:
+                rows = conn.execute(
+                    "SELECT * FROM asset_layers WHERE asset_id = ? AND task_key = ? ORDER BY layer_type, version_no DESC",
+                    (asset_id, task_key),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM asset_layers WHERE asset_id = ? ORDER BY task_key, layer_type, version_no DESC",
+                    (asset_id,),
+                ).fetchall()
             return [dict(r) for r in rows]
 
     def list_revisions(self, asset_id: int) -> list[dict[str, Any]]:
@@ -464,12 +738,31 @@ class InspectorDB:
         rev["params"] = json.loads(rev.pop("params_json", "{}") or "{}")
         return rev
 
-    def _format_asset(self, conn: sqlite3.Connection, row: dict[str, Any], include_details: bool = False) -> dict[str, Any]:
+    def _format_asset(
+        self,
+        conn: sqlite3.Connection,
+        row: dict[str, Any],
+        include_details: bool = False,
+        task_key: str | None = None,
+    ) -> dict[str, Any]:
+        # Overlay per-task state if task_key is specified
+        active_tk = task_key or "braid"
+        if task_key:
+            ats = conn.execute(
+                "SELECT * FROM asset_task_states WHERE asset_id = ? AND task_key = ?",
+                (row["id"], task_key),
+            ).fetchone()
+            if ats:
+                row["status"] = ats["status"]
+                row["is_repair_target"] = ats["is_repair_target"]
+                row["pass1_rev_id"] = ats["pass1_rev_id"]
+                row["round_count"] = ats["round_count"]
+                row["has_manual_edit"] = ats["has_manual_edit"]
+        row["task_key"] = active_tk
         row["is_repair_target"] = bool(row["is_repair_target"])
         row["has_manual_edit"] = bool(row["has_manual_edit"])
         row["extra_meta"] = json.loads(row.pop("extra_meta_json", "{}") or "{}")
 
-        # Attach current_rev & pass1_rev paths for quick rendering
         current_path = row["orig_rel_path"]
         current_stage = "orig"
         if row.get("current_rev_id"):
@@ -500,27 +793,29 @@ class InspectorDB:
             ).fetchall()
             row["revisions"] = [self._format_revision(dict(r)) for r in revs]
             layers = conn.execute(
-                "SELECT * FROM asset_layers WHERE asset_id = ? AND is_active = 1",
-                (row["id"],),
+                "SELECT * FROM asset_layers WHERE asset_id = ? AND task_key = ? AND is_active = 1",
+                (row["id"], active_tk),
             ).fetchall()
             row["active_layers"] = {l["layer_type"]: dict(l) for l in layers}
             layer_hist = conn.execute(
-                "SELECT * FROM asset_layers WHERE asset_id = ? ORDER BY id DESC",
-                (row["id"],),
+                "SELECT * FROM asset_layers WHERE asset_id = ? AND task_key = ? ORDER BY id DESC",
+                (row["id"], active_tk),
             ).fetchall()
             row["layer_history"] = [dict(l) for l in layer_hist]
         return row
 
-    def get_asset(self, asset_id: int, include_details: bool = True) -> dict[str, Any] | None:
+    def get_asset(self, asset_id: int, include_details: bool = True, task_key: str | None = None) -> dict[str, Any] | None:
         with self.session() as conn:
             row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
             if not row:
                 return None
-            return self._format_asset(conn, dict(row), include_details=include_details)
+            tk = task_key or self.get_default_task_key(row["project_id"])
+            return self._format_asset(conn, dict(row), include_details=include_details, task_key=tk)
 
     def list_assets(
         self,
         project_id: int,
+        task_key: str | None = None,
         status: str | None = None,
         repair_only: bool | None = None,
         facing: str | None = None,
@@ -529,49 +824,50 @@ class InspectorDB:
         min_round: int | None = None,
         has_manual_edit: bool | None = None,
         search: str | None = None,
-        limit: int = 200,
+        limit: int = 120,
         offset: int = 0,
     ) -> dict[str, Any]:
-        clauses = ["project_id = ?"]
-        params: list[Any] = [project_id]
+        tk = task_key or self.get_default_task_key(project_id)
+        clauses = ["a.project_id = ?"]
+        params: list[Any] = [tk, project_id]
 
         if status and status != "all":
-            clauses.append("status = ?")
+            clauses.append("COALESCE(ats.status, a.status) = ?")
             params.append(status)
         if repair_only is True:
-            clauses.append("is_repair_target = 1")
+            clauses.append("COALESCE(ats.is_repair_target, a.is_repair_target) = 1")
         elif repair_only is False:
-            clauses.append("is_repair_target = 0")
+            clauses.append("COALESCE(ats.is_repair_target, a.is_repair_target) = 0")
         if facing and facing != "all":
-            clauses.append("facing = ?")
+            clauses.append("a.facing = ?")
             params.append(facing)
         if framing and framing != "all":
-            clauses.append("framing = ?")
+            clauses.append("a.framing = ?")
             params.append(framing)
         if camera_angle and camera_angle != "all":
-            clauses.append("camera_angle = ?")
+            clauses.append("a.camera_angle = ?")
             params.append(camera_angle)
         if min_round is not None:
-            clauses.append("round_count >= ?")
+            clauses.append("COALESCE(ats.round_count, a.round_count) >= ?")
             params.append(min_round)
         if has_manual_edit is not None:
-            clauses.append("has_manual_edit = ?")
+            clauses.append("COALESCE(ats.has_manual_edit, a.has_manual_edit) = ?")
             params.append(1 if has_manual_edit else 0)
         if search:
             like = f"%{search.strip()}%"
-            clauses.append("(orig_file_name LIKE ? OR note LIKE ? OR CAST(id AS TEXT) = ?)")
+            clauses.append("(a.orig_file_name LIKE ? OR a.note LIKE ? OR CAST(a.id AS TEXT) = ?)")
             params.extend([like, like, search.strip()])
 
+        join_sql = "FROM assets a LEFT JOIN asset_task_states ats ON ats.asset_id = a.id AND ats.task_key = ?"
         where_sql = " AND ".join(clauses)
         with self.session() as conn:
-            total = conn.execute(f"SELECT COUNT(*) AS cnt FROM assets WHERE {where_sql}", params).fetchone()["cnt"]
+            total = conn.execute(f"SELECT COUNT(*) AS cnt {join_sql} WHERE {where_sql}", params).fetchone()["cnt"]
             rows = conn.execute(
-                f"SELECT * FROM assets WHERE {where_sql} ORDER BY id ASC LIMIT ? OFFSET ?",
+                f"SELECT a.* {join_sql} WHERE {where_sql} ORDER BY a.id ASC LIMIT ? OFFSET ?",
                 [*params, limit, offset],
             ).fetchall()
-            items = [self._format_asset(conn, dict(r), include_details=False) for r in rows]
+            items = [self._format_asset(conn, dict(r), include_details=False, task_key=tk) for r in rows]
 
-            # Filter facet values for UI dropdowns
             facets: dict[str, list[str]] = {}
             for col in ("facing", "framing", "camera_angle", "audit_bucket"):
                 frows = conn.execute(
@@ -580,11 +876,12 @@ class InspectorDB:
                 ).fetchall()
                 facets[col] = [str(fr[col]) for fr in frows if fr[col]]
 
-        return {"total": int(total), "items": items, "facets": facets}
+        return {"total": int(total), "limit": limit, "offset": offset, "task_key": tk, "items": items, "facets": facets}
 
     def update_asset(
         self,
         asset_id: int,
+        task_key: str | None = None,
         status: str | None = None,
         current_rev_id: int | None = None,
         pass1_rev_id: int | None = None,
@@ -593,37 +890,59 @@ class InspectorDB:
         framing: str | None = None,
         camera_angle: str | None = None,
     ) -> dict[str, Any] | None:
-        updates = ["updated_at = ?"]
-        vals: list[Any] = [utc_now_iso()]
-
-        if status is not None:
-            if status not in VALID_STATUSES:
-                raise ValueError(f"Invalid status: {status}")
-            updates.append("status = ?")
-            vals.append(status)
-        if current_rev_id is not None:
-            updates.append("current_rev_id = ?")
-            vals.append(current_rev_id)
-        if pass1_rev_id is not None:
-            updates.append("pass1_rev_id = ?")
-            vals.append(pass1_rev_id)
-        if note is not None:
-            updates.append("note = ?")
-            vals.append(note)
-        if facing is not None:
-            updates.append("facing = ?")
-            vals.append(facing)
-        if framing is not None:
-            updates.append("framing = ?")
-            vals.append(framing)
-        if camera_angle is not None:
-            updates.append("camera_angle = ?")
-            vals.append(camera_angle)
-
-        vals.append(asset_id)
+        now = utc_now_iso()
         with self.session() as conn:
+            arow = conn.execute("SELECT project_id FROM assets WHERE id = ?", (asset_id,)).fetchone()
+            if not arow:
+                return None
+            tk = task_key or self.get_default_task_key(arow["project_id"])
+            default_tk = self.get_default_task_key(arow["project_id"])
+
+            updates = ["updated_at = ?"]
+            vals: list[Any] = [now]
+            t_updates = ["updated_at = ?"]
+            t_vals: list[Any] = [now]
+
+            if status is not None:
+                if status not in VALID_STATUSES:
+                    raise ValueError(f"Invalid status: {status}")
+                t_updates.append("status = ?")
+                t_vals.append(status)
+                if tk == default_tk:
+                    updates.append("status = ?")
+                    vals.append(status)
+            if current_rev_id is not None:
+                updates.append("current_rev_id = ?")
+                vals.append(current_rev_id)
+            if pass1_rev_id is not None:
+                t_updates.append("pass1_rev_id = ?")
+                t_vals.append(pass1_rev_id)
+                if tk == default_tk:
+                    updates.append("pass1_rev_id = ?")
+                    vals.append(pass1_rev_id)
+            if note is not None:
+                updates.append("note = ?")
+                vals.append(note)
+            if facing is not None:
+                updates.append("facing = ?")
+                vals.append(facing)
+            if framing is not None:
+                updates.append("framing = ?")
+                vals.append(framing)
+            if camera_angle is not None:
+                updates.append("camera_angle = ?")
+                vals.append(camera_angle)
+
+            vals.append(asset_id)
             conn.execute(f"UPDATE assets SET {', '.join(updates)} WHERE id = ?", vals)
-        return self.get_asset(asset_id, include_details=True)
+
+            self._ensure_task_state_row(conn, asset_id, tk)
+            t_vals.extend([asset_id, tk])
+            conn.execute(
+                f"UPDATE asset_task_states SET {', '.join(t_updates)} WHERE asset_id = ? AND task_key = ?",
+                t_vals,
+            )
+        return self.get_asset(asset_id, include_details=True, task_key=tk)
 
     # --- Jobs ---
 
@@ -635,15 +954,16 @@ class InspectorDB:
         params: dict[str, Any] | None = None,
         total: int = 0,
         log_rel_path: str = "",
+        task_key: str = "braid",
     ) -> dict[str, Any]:
         now = utc_now_iso()
         with self.session() as conn:
             cur = conn.execute(
                 """
-                INSERT INTO jobs(project_id, job_type, template_name, params_json, status, progress, total, message, log_rel_path, created_at)
-                VALUES (?, ?, ?, ?, 'queued', 0, ?, '', ?, ?)
+                INSERT INTO jobs(project_id, task_key, job_type, template_name, params_json, status, progress, total, message, log_rel_path, created_at)
+                VALUES (?, ?, ?, ?, ?, 'queued', 0, ?, '', ?, ?)
                 """,
-                (project_id, job_type, template_name, json.dumps(params or {}, ensure_ascii=False), total, log_rel_path, now),
+                (project_id, task_key, job_type, template_name, json.dumps(params or {}, ensure_ascii=False), total, log_rel_path, now),
             )
             jid = int(cur.lastrowid)
         return self.get_job(jid)
@@ -702,3 +1022,4 @@ class InspectorDB:
                 d["params"] = json.loads(d.pop("params_json", "{}") or "{}")
                 out.append(d)
             return out
+

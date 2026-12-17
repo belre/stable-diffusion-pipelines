@@ -412,3 +412,79 @@ def test_end_to_end_import_psd_comfy_and_export(tmp_path: Path):
         assert zimp.json()["imported"] == 3
     finally:
         server.shutdown()
+
+
+def test_multi_part_task_switching_and_pagination(tmp_path: Path):
+    """Verify independent status/layers per target part (braid -> armband) and list pagination."""
+    dataset_dir = _create_sample_dataset(tmp_path / "src_tasks")
+    app = create_app(workspace_dir=tmp_path / "ws_tasks")
+    client = TestClient(app)
+
+    imp = client.post(
+        "/api/projects/import",
+        json={"project_name": "maniol-elvish-revision-001", "base_character": "maniol-elvish", "source_dir": str(dataset_dir)},
+    ).json()
+    proj_id = imp["project"]["id"]
+
+    # Default task is 'braid'
+    tasks = client.get(f"/api/projects/{proj_id}/tasks").json()["tasks"]
+    assert [t["task_key"] for t in tasks] == ["braid"]
+
+    # Pagination check: limit=2, offset=0 -> 2 items, offset=2 -> 1 item
+    p0 = client.get(f"/api/projects/{proj_id}/assets", params={"task_key": "braid", "limit": 2, "offset": 0}).json()
+    p1 = client.get(f"/api/projects/{proj_id}/assets", params={"task_key": "braid", "limit": 2, "offset": 2}).json()
+    assert p0["total"] == 3 and len(p0["items"]) == 2
+    assert p1["total"] == 3 and len(p1["items"]) == 1
+
+    rep_id = [a["id"] for a in p0["items"] + p1["items"] if a["orig_file_name"] == "rep_01.png"][0]
+    # Adopt rep_01 in braid task
+    client.patch(f"/api/assets/{rep_id}", json={"task_key": "braid", "status": "adopt"})
+
+    # Create second target part task 'armband'
+    arm = client.post(
+        f"/api/projects/{proj_id}/tasks",
+        json={
+            "task_key": "armband",
+            "label": "armband (腕飾り)",
+            "initial_status_mode": "pending_all",
+            "config": {"work_size": 768, "context_mult": 2.8, "add_denoise": 0.65},
+        },
+    )
+    assert arm.status_code == 200, arm.text
+    assert arm.json()["stats"]["by_status"]["pending"] == 3
+
+    # Update armband task settings
+    upd = client.patch(
+        f"/api/projects/{proj_id}/tasks/armband",
+        json={"config": {"context_mult": 2.5}},
+    )
+    assert upd.status_code == 200
+    assert upd.json()["config"]["context_mult"] == 2.5
+
+    # Verify statuses are independent: braid=adopt, armband=pending, but current_rel_path is shared!
+    a_braid = client.get(f"/api/assets/{rep_id}", params={"task_key": "braid"}).json()
+    a_arm = client.get(f"/api/assets/{rep_id}", params={"task_key": "armband"}).json()
+    assert a_braid["status"] == "adopt"
+    assert a_arm["status"] == "pending"
+    assert a_arm["current_rel_path"] == a_braid["current_rel_path"]
+    # Layers are isolated per task: braid has add_mask, armband starts clean
+    assert "add_mask" in a_braid["active_layers"]
+    assert "add_mask" not in a_arm["active_layers"]
+
+    # Uploading a mask to armband does not overwrite braid's mask
+    mask_buf = io.BytesIO()
+    Image.new("L", (128, 128), 255).save(mask_buf, format="PNG")
+    up_arm = client.post(
+        f"/api/assets/{rep_id}/layers/add_mask",
+        params={"task_key": "armband"},
+        files={"file": ("arm_mask.png", mask_buf.getvalue(), "image/png")},
+    )
+    assert up_arm.status_code == 200
+    assert up_arm.json()["layer"]["task_key"] == "armband"
+    assert up_arm.json()["layer"]["version_no"] == 1
+
+    # PSD download filename includes task_key
+    psd_arm = client.get(f"/api/assets/{rep_id}/psd", params={"task_key": "armband"})
+    assert psd_arm.status_code == 200
+    assert "_armband_work.psd" in psd_arm.headers["content-disposition"]
+

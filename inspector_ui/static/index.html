@@ -12,6 +12,11 @@
     <div class="topbar-left">
       <div class="brand">Inspector WebUI</div>
       <select id="projectSelect" class="select-lg" title="スナップショット（プロジェクト）選択"></select>
+      <div class="task-selector-wrap" title="書き換え対象となる部位（タスク）を選択">
+        <span class="task-label">対象部位:</span>
+        <select id="taskSelect" class="select-md select-task"></select>
+        <button id="btnOpenTaskModal" class="btn btn-secondary btn-sm">⚙ 部位設定 / 追加</button>
+      </div>
       <button id="btnOpenImport" class="btn btn-primary">+ 新規スナップショット取込</button>
     </div>
     <div class="topbar-right">
@@ -79,6 +84,16 @@
       </div>
 
       <div id="assetGrid" class="asset-grid"></div>
+      <div id="paginationBar" class="pagination-bar hidden">
+        <button id="btnPagePrev" class="btn btn-secondary btn-pen">◀ 前のページ</button>
+        <span id="pageInfoLabel" class="page-info">0 件</span>
+        <select id="selPageSize" class="select-md" title="1ページの表示件数">
+          <option value="60">60件/頁</option>
+          <option value="120" selected>120件/頁</option>
+          <option value="240">240件/頁</option>
+        </select>
+        <button id="btnPageNext" class="btn btn-secondary btn-pen">次のページ ▶</button>
+      </div>
       <div id="emptyState" class="empty-state hidden">
         <h2>スナップショットが未選択、または該当アセットがありません</h2>
         <p>右上の「+ 新規スナップショット取込」から CSV / フォルダまたは ZIP を取り込んで開始してください。</p>
@@ -392,6 +407,100 @@
           <tbody id="psdHelpTableBody"></tbody>
         </table>
         <p class="hint-text">※ 万一ペイントツールの仕様でレイヤー名が崩れたり読み込みに失敗した場合は、右パネルの「個別 PNG 差し替え（サブ画面）」から該当スロットへ PNG を直接アップロードできます。</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Target Part (Repair Task) Settings & Add -->
+  <div id="modalTask" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-head">
+        <h2>対象部位（タスク）設定 / 新規部位の追加</h2>
+        <button class="btn-close" data-close="modalTask">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="hint-text">同じ画像セットに対して <code>braid</code>（髪飾り）→ <code>armband</code>（腕飾り）→ <code>pouch</code> のように部位を切り替えて段階的に補修できます。採用した最新画像が次の部位のベースとして引き継がれます。</p>
+        <div class="tab-bar">
+          <button class="btn btn-tab active" data-task-tab="edit">現在の部位設定を編集</button>
+          <button class="btn btn-tab" data-task-tab="new">+ 新しい部位タスクを追加</button>
+        </div>
+
+        <div id="taskTabEdit" class="task-tab">
+          <div class="form-row-2">
+            <label>対象キー（変更不可）
+              <input type="text" id="edtTaskKey" class="input-md" disabled />
+            </label>
+            <label>表示ラベル
+              <input type="text" id="edtTaskLabel" class="input-md" />
+            </label>
+          </div>
+          <div class="form-row-2">
+            <label>既定 再消去テンプレート
+              <select id="edtTaskEraseTpl" class="select-md"></select>
+            </label>
+            <label>既定 再付与テンプレート
+              <select id="edtTaskAddTpl" class="select-md"></select>
+            </label>
+          </div>
+          <div class="form-row-3">
+            <label>Work Size (マスク拡大)
+              <input type="number" id="edtTaskWorkSize" step="64" min="512" max="1536" class="input-md" />
+            </label>
+            <label>Context Mult (周囲文脈)
+              <input type="number" id="edtTaskContextMult" step="0.2" min="1.5" max="6.0" class="input-md" />
+            </label>
+            <label>既定 LoRA 強度
+              <input type="number" id="edtTaskLoraStr" step="0.05" min="0.0" max="2.0" class="input-md" />
+            </label>
+          </div>
+          <div class="form-row-2">
+            <label>既定 消去 Denoise
+              <input type="number" id="edtTaskEraseDenoise" step="0.02" min="0.1" max="1.0" class="input-md" />
+            </label>
+            <label>既定 付与 Denoise
+              <input type="number" id="edtTaskAddDenoise" step="0.02" min="0.1" max="1.0" class="input-md" />
+            </label>
+          </div>
+          <button id="btnSaveTaskConfig" class="btn btn-primary btn-block btn-pen">この部位の設定を保存</button>
+        </div>
+
+        <div id="taskTabNew" class="task-tab hidden">
+          <div class="form-row-2">
+            <label>プリセットから選択（任意）
+              <select id="selNewTaskPreset" class="select-md">
+                <option value="">カスタム入力</option>
+                <option value="armband">armband (腕飾り)</option>
+                <option value="pouch">pouch (ベルトポーチ)</option>
+                <option value="hair_ornament">hair_ornament (髪飾り全般)</option>
+                <option value="face_detail">face_detail (顔・耳ディテール)</option>
+              </select>
+            </label>
+            <label>初期ステータス方針
+              <select id="selNewTaskInitMode" class="select-md">
+                <option value="pending_all">全アセットを未判定 (pending) で開始</option>
+                <option value="inherit_auto_adopted">監査 OK 分は auto_adopted を引き継ぐ</option>
+              </select>
+            </label>
+          </div>
+          <div class="form-row-2">
+            <label>部位キー (英数字: 例 armband)
+              <input type="text" id="newTaskKey" class="input-md" placeholder="armband" />
+            </label>
+            <label>表示ラベル (例: armband (腕飾り))
+              <input type="text" id="newTaskLabel" class="input-md" placeholder="armband (腕飾り)" />
+            </label>
+          </div>
+          <div class="form-row-2">
+            <label>既定 再消去テンプレート
+              <select id="newTaskEraseTpl" class="select-md"></select>
+            </label>
+            <label>既定 再付与テンプレート
+              <select id="newTaskAddTpl" class="select-md"></select>
+            </label>
+          </div>
+          <button id="btnCreateTask" class="btn btn-accent btn-block btn-pen">+ 新規部位タスクを作成して切替</button>
+        </div>
+        <div id="taskFeedback" class="feedback-box hidden"></div>
       </div>
     </div>
   </div>

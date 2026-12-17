@@ -39,6 +39,7 @@ class ImportProjectRequest(BaseModel):
 
 
 class UpdateAssetRequest(BaseModel):
+    task_key: str | None = None
     status: str | None = None
     current_rev_id: int | None = None
     pass1_rev_id: int | None = None
@@ -48,6 +49,22 @@ class UpdateAssetRequest(BaseModel):
     camera_angle: str | None = None
 
 
+class CreateTaskRequest(BaseModel):
+    task_key: str
+    label: str = ""
+    erase_template: str = "braid_re_erase"
+    add_template: str = "braid_re_add"
+    config: dict[str, Any] = Field(default_factory=dict)
+    initial_status_mode: str = "pending_all"
+
+
+class UpdateTaskRequest(BaseModel):
+    label: str | None = None
+    erase_template: str | None = None
+    add_template: str | None = None
+    config: dict[str, Any] | None = None
+
+
 class ComfyConfigRequest(BaseModel):
     comfy_url: str
     auth_token: str = ""
@@ -55,6 +72,7 @@ class ComfyConfigRequest(BaseModel):
 
 class RunJobRequest(BaseModel):
     project_id: int
+    task_key: str | None = None
     template_name: str
     asset_ids: list[int] | None = None
     target_status: str | None = None
@@ -64,6 +82,7 @@ class RunJobRequest(BaseModel):
 
 
 class ExportRequest(BaseModel):
+    task_key: str | None = None
     output_dir: str = ""
     include_auto_adopted: bool = True
     include_adopted: bool = True
@@ -113,7 +132,7 @@ def create_app(
             "comfy_url": db.get_setting("comfy_url", default_comfy),
         }
 
-    # --- Projects & Import ---
+    # --- Projects, Tasks & Import ---
 
     @app.get("/api/projects")
     def api_list_projects() -> dict[str, Any]:
@@ -164,17 +183,55 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/projects/{project_id}")
-    def api_get_project(project_id: int) -> dict[str, Any]:
-        proj = db.get_project(project_id)
+    def api_get_project(project_id: int, task_key: str | None = Query(None)) -> dict[str, Any]:
+        proj = db.get_project(project_id, task_key=task_key)
         if not proj:
             raise HTTPException(status_code=404, detail="Project not found")
         return proj
+
+    @app.get("/api/projects/{project_id}/tasks")
+    def api_list_tasks(project_id: int) -> dict[str, Any]:
+        if not db.get_project(project_id):
+            raise HTTPException(status_code=404, detail="Project not found")
+        return {"tasks": db.list_tasks(project_id)}
+
+    @app.post("/api/projects/{project_id}/tasks")
+    def api_create_task(project_id: int, req: CreateTaskRequest) -> dict[str, Any]:
+        if not db.get_project(project_id):
+            raise HTTPException(status_code=404, detail="Project not found")
+        try:
+            return db.create_task(
+                project_id=project_id,
+                task_key=req.task_key,
+                label=req.label,
+                erase_template=req.erase_template,
+                add_template=req.add_template,
+                config=req.config,
+                initial_status_mode=req.initial_status_mode,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.patch("/api/projects/{project_id}/tasks/{task_key}")
+    def api_update_task(project_id: int, task_key: str, req: UpdateTaskRequest) -> dict[str, Any]:
+        updated = db.update_task(
+            project_id=project_id,
+            task_key=task_key,
+            label=req.label,
+            erase_template=req.erase_template,
+            add_template=req.add_template,
+            config=req.config,
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Task not found")
+        return updated
 
     # --- Assets & Revisions ---
 
     @app.get("/api/projects/{project_id}/assets")
     def api_list_assets(
         project_id: int,
+        task_key: str | None = Query(None),
         status: str | None = Query(None),
         repair_only: bool | None = Query(None),
         facing: str | None = Query(None),
@@ -183,13 +240,14 @@ def create_app(
         min_round: int | None = Query(None),
         has_manual_edit: bool | None = Query(None),
         search: str | None = Query(None),
-        limit: int = Query(200, ge=1, le=2000),
+        limit: int = Query(120, ge=1, le=2000),
         offset: int = Query(0, ge=0),
     ) -> dict[str, Any]:
         if not db.get_project(project_id):
             raise HTTPException(status_code=404, detail="Project not found")
         return db.list_assets(
             project_id=project_id,
+            task_key=task_key,
             status=status,
             repair_only=repair_only,
             facing=facing,
@@ -203,8 +261,8 @@ def create_app(
         )
 
     @app.get("/api/assets/{asset_id}")
-    def api_get_asset(asset_id: int) -> dict[str, Any]:
-        asset = db.get_asset(asset_id, include_details=True)
+    def api_get_asset(asset_id: int, task_key: str | None = Query(None)) -> dict[str, Any]:
+        asset = db.get_asset(asset_id, include_details=True, task_key=task_key)
         if not asset:
             raise HTTPException(status_code=404, detail="Asset not found")
         return asset
@@ -214,6 +272,7 @@ def create_app(
         try:
             updated = db.update_asset(
                 asset_id=asset_id,
+                task_key=req.task_key,
                 status=req.status,
                 current_rev_id=req.current_rev_id,
                 pass1_rev_id=req.pass1_rev_id,
@@ -240,9 +299,9 @@ def create_app(
         }
 
     @app.get("/api/assets/{asset_id}/psd")
-    def api_download_psd(asset_id: int) -> Response:
+    def api_download_psd(asset_id: int, task_key: str | None = Query(None)) -> Response:
         try:
-            psd_bytes, filename = build_asset_psd(db, asset_id)
+            psd_bytes, filename = build_asset_psd(db, asset_id, task_key=task_key)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return Response(
@@ -252,10 +311,14 @@ def create_app(
         )
 
     @app.post("/api/assets/{asset_id}/psd")
-    async def api_upload_psd(asset_id: int, file: UploadFile = File(...)) -> dict[str, Any]:
+    async def api_upload_psd(
+        asset_id: int,
+        file: UploadFile = File(...),
+        task_key: str | None = Query(None),
+    ) -> dict[str, Any]:
         try:
             data = await file.read()
-            return import_asset_psd(db, asset_id, data)
+            return import_asset_psd(db, asset_id, data, task_key=task_key)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
@@ -266,10 +329,11 @@ def create_app(
         asset_id: int,
         layer_type: str,
         file: UploadFile = File(...),
+        task_key: str | None = Query(None),
     ) -> dict[str, Any]:
         try:
             data = await file.read()
-            return save_single_layer_png(db, asset_id, layer_type, data)
+            return save_single_layer_png(db, asset_id, layer_type, data, task_key=task_key)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
@@ -314,6 +378,7 @@ def create_app(
                 asset_ids=req.asset_ids,
                 target_status=req.target_status,
                 auth_token=token,
+                task_key=req.task_key,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -347,6 +412,7 @@ def create_app(
                 db=db,
                 project_id=project_id,
                 output_dir=req.output_dir or None,
+                task_key=req.task_key,
                 include_auto_adopted=req.include_auto_adopted,
                 include_adopted=req.include_adopted,
                 include_framing=req.include_framing,
@@ -358,6 +424,7 @@ def create_app(
     @app.get("/api/projects/{project_id}/export.zip")
     def api_export_zip(
         project_id: int,
+        task_key: str | None = Query(None),
         include_auto_adopted: bool = Query(True),
         include_adopted: bool = Query(True),
         include_framing: bool = Query(True),
@@ -367,6 +434,7 @@ def create_app(
             zbytes, filename = export_project_zip_bytes(
                 db=db,
                 project_id=project_id,
+                task_key=task_key,
                 include_auto_adopted=include_auto_adopted,
                 include_adopted=include_adopted,
                 include_framing=include_framing,

@@ -3,7 +3,12 @@
 const state = {
   projects: [],
   currentProjectId: null,
+  tasks: [],
+  currentTaskKey: "braid",
   assets: [],
+  totalAssets: 0,
+  page: 0,
+  pageSize: 120,
   currentAssetIndex: -1,
   currentAsset: null,
   compareMode: "orig_vs_latest",
@@ -12,6 +17,13 @@ const state = {
   comfyModels: { connected: false, ckpts: [], loras: [] },
   activeJobId: null,
   pollTimer: null,
+};
+
+const TASK_PRESETS = {
+  armband: { label: "armband (腕飾り)", work_size: 768, context_mult: 2.8, erase_denoise: 0.8, add_denoise: 0.65, lora_strength: 0.9 },
+  pouch: { label: "pouch (ベルトポーチ)", work_size: 768, context_mult: 2.6, erase_denoise: 0.8, add_denoise: 0.65, lora_strength: 0.9 },
+  hair_ornament: { label: "hair_ornament (髪飾り全般)", work_size: 768, context_mult: 3.2, erase_denoise: 0.82, add_denoise: 0.6, lora_strength: 0.95 },
+  face_detail: { label: "face_detail (顔・耳ディテール)", work_size: 768, context_mult: 2.5, erase_denoise: 0.72, add_denoise: 0.55, lora_strength: 0.85 },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -52,16 +64,22 @@ function fileUrlStable(relPath, thumb = null) {
   return thumb ? `/files/${encoded}?thumb=${thumb}` : `/files/${encoded}`;
 }
 
-// --- Projects & Monitor Bar ---
+function currentTaskObj() {
+  return state.tasks.find((t) => t.task_key === state.currentTaskKey) || state.tasks[0] || null;
+}
 
-async function loadProjects(selectId = null) {
+// --- Projects, Tasks & Monitor Bar ---
+
+async function loadProjects(selectId = null, selectTaskKey = null) {
   const data = await api("/api/projects");
   state.projects = data.projects || [];
   const sel = $("projectSelect");
   sel.innerHTML = "";
   if (state.projects.length === 0) {
     sel.innerHTML = `<option value="">(スナップショットなし)</option>`;
+    $("taskSelect").innerHTML = `<option value="">-</option>`;
     state.currentProjectId = null;
+    state.tasks = [];
     updateMonitorBar(null);
     renderGrid([]);
     return;
@@ -75,14 +93,43 @@ async function loadProjects(selectId = null) {
   const targetId = selectId || state.currentProjectId || state.projects[0].id;
   state.currentProjectId = Number(targetId);
   sel.value = String(state.currentProjectId);
+
   const currentProj = state.projects.find((p) => p.id === state.currentProjectId);
-  updateMonitorBar(currentProj);
+  renderTaskSelect(currentProj, selectTaskKey);
+  syncTaskDefaultsToBatchUI();
   await loadAssets();
 }
 
-function updateMonitorBar(proj) {
-  const s = proj?.stats?.by_status || {};
-  $("cntAll").textContent = proj?.stats?.total ?? 0;
+function renderTaskSelect(proj, selectTaskKey = null) {
+  state.tasks = proj?.tasks || [];
+  const tsel = $("taskSelect");
+  tsel.innerHTML = "";
+  if (!state.tasks.length) {
+    tsel.innerHTML = `<option value="braid">braid (髪飾り)</option>`;
+    state.currentTaskKey = "braid";
+    updateMonitorBar(proj?.stats);
+    return;
+  }
+  for (const t of state.tasks) {
+    const opt = document.createElement("option");
+    opt.value = t.task_key;
+    opt.textContent = t.label || t.task_key;
+    tsel.appendChild(opt);
+  }
+  const desired = selectTaskKey || state.currentTaskKey;
+  if (state.tasks.some((t) => t.task_key === desired)) {
+    state.currentTaskKey = desired;
+  } else {
+    state.currentTaskKey = state.tasks[0].task_key;
+  }
+  tsel.value = state.currentTaskKey;
+  const activeTask = currentTaskObj();
+  updateMonitorBar(activeTask?.stats || proj?.stats);
+}
+
+function updateMonitorBar(stats) {
+  const s = stats?.by_status || {};
+  $("cntAll").textContent = stats?.total ?? 0;
   $("cntAuto").textContent = s.auto_adopted ?? 0;
   $("cntPending").textContent = s.pending ?? 0;
   $("cntAdopt").textContent = s.adopt ?? 0;
@@ -92,14 +139,37 @@ function updateMonitorBar(proj) {
   $("cntNg").textContent = s.ng ?? 0;
 }
 
-// --- Assets Grid & Filters ---
+async function refreshProjectStats() {
+  if (!state.currentProjectId) return;
+  const proj = await api(`/api/projects/${state.currentProjectId}?task_key=${encodeURIComponent(state.currentTaskKey)}`);
+  state.tasks = proj.tasks || [];
+  updateMonitorBar(proj.stats);
+}
 
-async function loadAssets() {
+function syncTaskDefaultsToBatchUI() {
+  const t = currentTaskObj();
+  if (!t) return;
+  const cfg = t.config || {};
+  if (cfg.work_size !== undefined) $("inpWorkSize").value = cfg.work_size;
+  if (cfg.context_mult !== undefined) $("inpContextMult").value = cfg.context_mult;
+  if (cfg.lora_strength !== undefined) $("inpLoraStr").value = cfg.lora_strength;
+  if ($("selTemplate").value === t.erase_template && cfg.erase_denoise !== undefined) {
+    $("inpDenoise").value = cfg.erase_denoise;
+  } else if ($("selTemplate").value === t.add_template && cfg.add_denoise !== undefined) {
+    $("inpDenoise").value = cfg.add_denoise;
+  }
+}
+
+// --- Assets Grid, Filters & Pagination ---
+
+async function loadAssets(resetPage = false) {
+  if (resetPage) state.page = 0;
   if (!state.currentProjectId) {
     renderGrid([]);
     return;
   }
   const q = new URLSearchParams();
+  q.set("task_key", state.currentTaskKey);
   const status = $("fltStatus").value;
   if (status && status !== "all") q.set("status", status);
   if ($("chkRepairOnly").checked && status !== "auto_adopted") {
@@ -116,12 +186,30 @@ async function loadAssets() {
   if ($("chkManualOnly").checked) q.set("has_manual_edit", "true");
   const search = $("inpSearch").value.trim();
   if (search) q.set("search", search);
-  q.set("limit", "500");
+  q.set("limit", String(state.pageSize));
+  q.set("offset", String(state.page * state.pageSize));
 
   const data = await api(`/api/projects/${state.currentProjectId}/assets?${q.toString()}`);
   state.assets = data.items || [];
+  state.totalAssets = Number(data.total || 0);
   populateFacets(data.facets || {});
   renderGrid(state.assets);
+  renderPagination();
+}
+
+function renderPagination() {
+  const bar = $("paginationBar");
+  if (state.totalAssets === 0) {
+    bar.classList.add("hidden");
+    return;
+  }
+  bar.classList.remove("hidden");
+  const totalPages = Math.max(1, Math.ceil(state.totalAssets / state.pageSize));
+  const start = state.page * state.pageSize + 1;
+  const end = Math.min(state.totalAssets, (state.page + 1) * state.pageSize);
+  $("pageInfoLabel").textContent = `全 ${state.totalAssets} 件中 ${start}〜${end} 件（ページ ${state.page + 1} / ${totalPages}）`;
+  $("btnPagePrev").disabled = state.page <= 0;
+  $("btnPageNext").disabled = state.page + 1 >= totalPages;
 }
 
 function populateFacets(facets) {
@@ -179,7 +267,7 @@ async function openDetailAt(index) {
   if (index < 0 || index >= state.assets.length) return;
   state.currentAssetIndex = index;
   const brief = state.assets[index];
-  state.currentAsset = await api(`/api/assets/${brief.id}`);
+  state.currentAsset = await api(`/api/assets/${brief.id}?task_key=${encodeURIComponent(state.currentTaskKey)}`);
   $("gridView").classList.add("hidden");
   $("detailView").classList.remove("hidden");
   renderDetail();
@@ -188,16 +276,18 @@ async function openDetailAt(index) {
 function closeDetail() {
   $("detailView").classList.add("hidden");
   $("gridView").classList.remove("hidden");
-  loadProjects(state.currentProjectId);
+  loadProjects(state.currentProjectId, state.currentTaskKey);
 }
 
 function renderDetail() {
   const a = state.currentAsset;
   if (!a) return;
+  const tObj = currentTaskObj();
 
   $("detFileName").textContent = `#${a.id} ${a.orig_file_name}`;
   $("detIndexLabel").textContent = `${state.currentAssetIndex + 1} / ${state.assets.length}`;
   $("detMetaBadges").innerHTML = `
+    <span class="badge status-re_add">部位: ${tObj?.label || state.currentTaskKey}</span>
     <span class="badge status-${a.status}">${a.status}</span>
     <span class="badge">${a.audit_bucket}</span>
     <span class="badge">${a.facing} / ${a.framing}</span>
@@ -210,7 +300,6 @@ function renderDetail() {
   $("inpDetNote").value = a.note || "";
   $("psdUploadFeedback").classList.add("hidden");
 
-  // Highlight active decision button
   document.querySelectorAll(".btn-decision").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.decision === a.status);
   });
@@ -245,7 +334,7 @@ function renderCompareStage() {
         card.innerHTML = `
           <img src="${fileUrl(r.rel_path)}" alt="${r.stage}" />
           <div class="seed-card-foot">
-            <strong>R${r.round_no} ${r.stage}</strong>
+            <strong>[${r.task_key || "braid"}] R${r.round_no} ${r.stage}</strong>
             <span>seed: ${r.seed ?? "-"} ${r.id === a.current_rev_id ? "★採用中" : ""}</span>
           </div>
         `;
@@ -265,7 +354,7 @@ function renderCompareStage() {
     $("imgLeft").src = fileUrl(origRel);
     $("imgRight").src = fileUrl(latestRel);
   } else if (state.compareMode === "pass1_vs_latest") {
-    $("leftPaneLabel").textContent = "Pass 1 (消去結果)";
+    $("leftPaneLabel").textContent = `Pass 1 [${state.currentTaskKey}]`;
     $("rightPaneLabel").textContent = `最新 (${a.current_stage})`;
     $("imgLeft").src = fileUrl(pass1Rel);
     $("imgRight").src = fileUrl(latestRel);
@@ -290,7 +379,7 @@ function updateOverlayImage() {
   const layerInfo = a.active_layers?.[state.overlayLayer];
   if (!layerInfo) {
     ov.classList.add("hidden");
-    showToast(`レイヤー '${state.overlayLayer}' はまだ登録されていません`);
+    showToast(`部位 '${state.currentTaskKey}' のレイヤー '${state.overlayLayer}' はまだ未登録です`);
     return;
   }
   ov.src = fileUrl(layerInfo.rel_path);
@@ -307,7 +396,7 @@ function renderTimeline() {
     div.className = `rev-item ${r.id === a.current_rev_id ? "current" : ""}`;
     div.innerHTML = `
       <img src="${fileUrlStable(r.rel_path, 200)}" alt="${r.stage}" />
-      <div class="rev-item-label">R${r.round_no} ${r.stage}${r.seed ? ` s:${String(r.seed).slice(-4)}` : ""}</div>
+      <div class="rev-item-label">${r.task_key ? `[${r.task_key}] ` : ""}R${r.round_no} ${r.stage}${r.seed ? ` s:${String(r.seed).slice(-4)}` : ""}</div>
     `;
     div.addEventListener("click", () => selectRevision(r.id));
     strip.appendChild(div);
@@ -320,7 +409,7 @@ async function selectRevision(revId) {
   state.currentAsset = await api(`/api/assets/${a.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ current_rev_id: revId }),
+    body: JSON.stringify({ task_key: state.currentTaskKey, current_rev_id: revId }),
   });
   showToast(`リビジョン #${revId} に切り替えました`);
   renderDetail();
@@ -332,12 +421,11 @@ async function applyDecision(decision) {
   state.currentAsset = await api(`/api/assets/${a.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ status: decision }),
+    body: JSON.stringify({ task_key: state.currentTaskKey, status: decision }),
   });
   state.assets[state.currentAssetIndex].status = decision;
-  showToast(`#${a.id} → ${decision} に保存しました`);
-  const proj = await api(`/api/projects/${state.currentProjectId}`);
-  updateMonitorBar(proj);
+  showToast(`[${state.currentTaskKey}] #${a.id} → ${decision} に保存しました`);
+  await refreshProjectStats();
 
   if ($("chkAutoNext").checked && state.currentAssetIndex + 1 < state.assets.length) {
     await openDetailAt(state.currentAssetIndex + 1);
@@ -350,7 +438,7 @@ async function applyDecision(decision) {
 
 function downloadCurrentPsd() {
   if (!state.currentAsset) return;
-  window.location.href = `/api/assets/${state.currentAsset.id}/psd`;
+  window.location.href = `/api/assets/${state.currentAsset.id}/psd?task_key=${encodeURIComponent(state.currentTaskKey)}`;
 }
 
 async function uploadPsdFile(file) {
@@ -361,12 +449,15 @@ async function uploadPsdFile(file) {
   fb.textContent = "PSD を解析・自動分解中...";
   fb.classList.remove("hidden");
   try {
-    const res = await api(`/api/assets/${state.currentAsset.id}/psd`, { method: "POST", body: fd });
+    const res = await api(
+      `/api/assets/${state.currentAsset.id}/psd?task_key=${encodeURIComponent(state.currentTaskKey)}`,
+      { method: "POST", body: fd },
+    );
     state.currentAsset = res.asset;
     const updNames = (res.updated_layers || []).map((l) => `${l.layer_type} (v${l.version_no})`);
     if (res.manual_revision) updNames.push(`manual_edit (rev#${res.manual_revision.id})`);
     fb.textContent = updNames.length
-      ? `取り込み完了:\n更新: ${updNames.join(", ")}`
+      ? `[${state.currentTaskKey}] 取り込み完了:\n更新: ${updNames.join(", ")}`
       : "変更のあるレイヤーは検出されませんでした（レイヤー名を確認してください）。";
     renderDetail();
     showToast("PSD を取り込みました");
@@ -380,13 +471,54 @@ async function uploadSingleLayerPng(layerType, file) {
   const fd = new FormData();
   fd.append("file", file);
   try {
-    const res = await api(`/api/assets/${state.currentAsset.id}/layers/${layerType}`, { method: "POST", body: fd });
+    const res = await api(
+      `/api/assets/${state.currentAsset.id}/layers/${layerType}?task_key=${encodeURIComponent(state.currentTaskKey)}`,
+      { method: "POST", body: fd },
+    );
     state.currentAsset = res.asset;
-    showToast(`${layerType} を PNG から更新しました`);
+    showToast(`[${state.currentTaskKey}] ${layerType} を PNG から更新しました`);
     renderDetail();
   } catch (err) {
     showToast(`アップロード失敗: ${err.message}`, 4500);
   }
+}
+
+// --- Task Settings / Add Modal ---
+
+function populateTaskTemplateDropdowns() {
+  for (const id of ["edtTaskEraseTpl", "edtTaskAddTpl", "newTaskEraseTpl", "newTaskAddTpl"]) {
+    const sel = $(id);
+    if (!sel) continue;
+    sel.innerHTML = "";
+    for (const t of state.templates) {
+      const opt = document.createElement("option");
+      opt.value = t.name;
+      opt.textContent = t.label || t.name;
+      sel.appendChild(opt);
+    }
+  }
+}
+
+function openTaskModal() {
+  if (!state.currentProjectId) return showToast("先にスナップショットを選択してください");
+  populateTaskTemplateDropdowns();
+  const t = currentTaskObj();
+  if (t) {
+    const cfg = t.config || {};
+    $("edtTaskKey").value = t.task_key;
+    $("edtTaskLabel").value = t.label || t.task_key;
+    $("edtTaskEraseTpl").value = t.erase_template || "braid_re_erase";
+    $("edtTaskAddTpl").value = t.add_template || "braid_re_add";
+    $("edtTaskWorkSize").value = cfg.work_size ?? 768;
+    $("edtTaskContextMult").value = cfg.context_mult ?? 3.2;
+    $("edtTaskLoraStr").value = cfg.lora_strength ?? 0.95;
+    $("edtTaskEraseDenoise").value = cfg.erase_denoise ?? 0.82;
+    $("edtTaskAddDenoise").value = cfg.add_denoise ?? 0.6;
+  }
+  $("newTaskEraseTpl").value = state.templates.find((x) => x.stage_type === "re_erase")?.name || state.templates[0]?.name || "";
+  $("newTaskAddTpl").value = state.templates.find((x) => x.stage_type === "re_add")?.name || state.templates[0]?.name || "";
+  $("taskFeedback").classList.add("hidden");
+  $("modalTask").classList.remove("hidden");
 }
 
 // --- ComfyUI Templates, Config & Jobs ---
@@ -421,6 +553,7 @@ function applyTemplateDefaults() {
   if (cs.work_size !== undefined) $("inpWorkSize").value = cs.work_size;
   if (cs.context_mult !== undefined) $("inpContextMult").value = cs.context_mult;
   if (tpl.stage_type) $("selTargetStatus").value = tpl.stage_type;
+  syncTaskDefaultsToBatchUI();
 }
 
 async function refreshComfyModels() {
@@ -439,7 +572,7 @@ async function refreshComfyModels() {
     $("comfyConnMsg").textContent = `未接続 (${res.comfy_url}): ${res.error}`;
   }
 
-  const fillSelect = (id, list, fallback) => {
+  const fillSelect = (id, list) => {
     const sel = $(id);
     sel.innerHTML = `<option value="">(テンプレート既定値を使用)</option>`;
     for (const item of list || []) {
@@ -448,10 +581,9 @@ async function refreshComfyModels() {
       opt.textContent = item;
       sel.appendChild(opt);
     }
-    if (fallback && list?.includes(fallback)) sel.value = fallback;
   };
-  fillSelect("selCkpt", res.ckpts, "");
-  fillSelect("selLora", res.loras, "");
+  fillSelect("selCkpt", res.ckpts);
+  fillSelect("selLora", res.loras);
 }
 
 function collectBatchParams() {
@@ -479,6 +611,7 @@ async function submitComfyJob({ templateName, assetIds = null, targetStatus = nu
   if (!state.currentProjectId) return;
   const body = {
     project_id: state.currentProjectId,
+    task_key: state.currentTaskKey,
     template_name: templateName,
     asset_ids: assetIds,
     target_status: targetStatus,
@@ -489,7 +622,7 @@ async function submitComfyJob({ templateName, assetIds = null, targetStatus = nu
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  showToast(`ジョブ #${job.id} を開始しました (${job.total} ステップ)`);
+  showToast(`[${state.currentTaskKey}] ジョブ #${job.id} を開始しました (${job.total} ステップ)`);
   startPollingJob(job.id);
 }
 
@@ -500,7 +633,7 @@ function startPollingJob(jobId) {
   const poll = async () => {
     try {
       const job = await api(`/api/jobs/${jobId}`);
-      $("jobBannerText").textContent = `ジョブ #${job.id} (${job.template_name}): ${job.message || job.status}`;
+      $("jobBannerText").textContent = `ジョブ #${job.id} [${job.task_key || state.currentTaskKey}] (${job.template_name}): ${job.message || job.status}`;
       $("jobBannerProgress").textContent = `${job.progress} / ${job.total}`;
       const pct = job.total > 0 ? Math.min(100, Math.round((job.progress / job.total) * 100)) : 0;
       $("jobProgressFill").style.width = `${pct}%`;
@@ -508,9 +641,9 @@ function startPollingJob(jobId) {
         clearInterval(state.pollTimer);
         showToast(`ジョブ #${job.id} 終了: ${job.message}`, 4500);
         setTimeout(() => $("jobBanner").classList.add("hidden"), 5000);
-        await loadProjects(state.currentProjectId);
+        await loadProjects(state.currentProjectId, state.currentTaskKey);
         if (state.currentAsset && !$("detailView").classList.contains("hidden")) {
-          state.currentAsset = await api(`/api/assets/${state.currentAsset.id}`);
+          state.currentAsset = await api(`/api/assets/${state.currentAsset.id}?task_key=${encodeURIComponent(state.currentTaskKey)}`);
           renderDetail();
         }
       }
@@ -527,9 +660,106 @@ function startPollingJob(jobId) {
 function bindEvents() {
   $("projectSelect").addEventListener("change", (e) => {
     state.currentProjectId = Number(e.target.value);
+    state.page = 0;
     const proj = state.projects.find((p) => p.id === state.currentProjectId);
-    updateMonitorBar(proj);
-    loadAssets();
+    renderTaskSelect(proj);
+    syncTaskDefaultsToBatchUI();
+    loadAssets(true);
+  });
+
+  $("taskSelect").addEventListener("change", async (e) => {
+    state.currentTaskKey = e.target.value;
+    state.page = 0;
+    const activeTask = currentTaskObj();
+    updateMonitorBar(activeTask?.stats);
+    syncTaskDefaultsToBatchUI();
+    showToast(`対象部位を '${activeTask?.label || state.currentTaskKey}' に切り替えました`);
+    if (!$("detailView").classList.contains("hidden") && state.currentAsset) {
+      state.currentAsset = await api(`/api/assets/${state.currentAsset.id}?task_key=${encodeURIComponent(state.currentTaskKey)}`);
+      renderDetail();
+    } else {
+      await loadAssets(true);
+    }
+  });
+
+  // Task settings modal
+  $("btnOpenTaskModal").addEventListener("click", openTaskModal);
+  document.querySelectorAll("[data-task-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-task-tab]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      $("taskTabEdit").classList.toggle("hidden", btn.dataset.taskTab !== "edit");
+      $("taskTabNew").classList.toggle("hidden", btn.dataset.taskTab !== "new");
+    });
+  });
+
+  $("selNewTaskPreset").addEventListener("change", (e) => {
+    const key = e.target.value;
+    if (!key) return;
+    const preset = TASK_PRESETS[key];
+    $("newTaskKey").value = key;
+    $("newTaskLabel").value = preset?.label || key;
+  });
+
+  $("btnSaveTaskConfig").addEventListener("click", async () => {
+    const fb = $("taskFeedback");
+    try {
+      await api(`/api/projects/${state.currentProjectId}/tasks/${encodeURIComponent(state.currentTaskKey)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          label: $("edtTaskLabel").value.trim(),
+          erase_template: $("edtTaskEraseTpl").value,
+          add_template: $("edtTaskAddTpl").value,
+          config: {
+            work_size: Number($("edtTaskWorkSize").value),
+            context_mult: Number($("edtTaskContextMult").value),
+            lora_strength: Number($("edtTaskLoraStr").value),
+            erase_denoise: Number($("edtTaskEraseDenoise").value),
+            add_denoise: Number($("edtTaskAddDenoise").value),
+          },
+        }),
+      });
+      fb.textContent = "部位設定を保存しました。";
+      fb.classList.remove("hidden");
+      await loadProjects(state.currentProjectId, state.currentTaskKey);
+    } catch (err) {
+      fb.textContent = `エラー: ${err.message}`;
+      fb.classList.remove("hidden");
+    }
+  });
+
+  $("btnCreateTask").addEventListener("click", async () => {
+    const tkey = $("newTaskKey").value.trim();
+    if (!tkey) return showToast("部位キーを入力してください");
+    const preset = TASK_PRESETS[tkey] || {};
+    const fb = $("taskFeedback");
+    try {
+      const created = await api(`/api/projects/${state.currentProjectId}/tasks`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          task_key: tkey,
+          label: $("newTaskLabel").value.trim() || tkey,
+          erase_template: $("newTaskEraseTpl").value,
+          add_template: $("newTaskAddTpl").value,
+          initial_status_mode: $("selNewTaskInitMode").value,
+          config: {
+            work_size: preset.work_size ?? 768,
+            context_mult: preset.context_mult ?? 3.0,
+            erase_denoise: preset.erase_denoise ?? 0.8,
+            add_denoise: preset.add_denoise ?? 0.65,
+            lora_strength: preset.lora_strength ?? 0.9,
+          },
+        }),
+      });
+      $("modalTask").classList.add("hidden");
+      showToast(`新規部位タスク '${created.label}' を作成しました`);
+      await loadProjects(state.currentProjectId, created.task_key);
+    } catch (err) {
+      fb.textContent = `エラー: ${err.message}`;
+      fb.classList.remove("hidden");
+    }
   });
 
   // Monitor bar click -> quick status filter
@@ -542,18 +772,39 @@ function bindEvents() {
       }
       document.querySelectorAll(".stat-chip").forEach((c) => c.classList.remove("active"));
       chip.classList.add("active");
-      loadAssets();
+      loadAssets(true);
     });
   });
 
   for (const id of ["chkRepairOnly", "fltStatus", "fltFacing", "fltFraming", "fltCamera", "fltRound", "chkManualOnly"]) {
-    $(id).addEventListener("change", loadAssets);
+    $(id).addEventListener("change", () => loadAssets(true));
   }
   $("inpSearch").addEventListener("input", () => {
     clearTimeout(bindEvents._st);
-    bindEvents._st = setTimeout(loadAssets, 250);
+    bindEvents._st = setTimeout(() => loadAssets(true), 250);
   });
-  $("btnRefresh").addEventListener("click", () => loadProjects(state.currentProjectId));
+  $("btnRefresh").addEventListener("click", () => loadProjects(state.currentProjectId, state.currentTaskKey));
+
+  // Pagination
+  $("btnPagePrev").addEventListener("click", () => {
+    if (state.page > 0) {
+      state.page -= 1;
+      loadAssets(false);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  });
+  $("btnPageNext").addEventListener("click", () => {
+    const totalPages = Math.max(1, Math.ceil(state.totalAssets / state.pageSize));
+    if (state.page + 1 < totalPages) {
+      state.page += 1;
+      loadAssets(false);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  });
+  $("selPageSize").addEventListener("change", (e) => {
+    state.pageSize = Number(e.target.value) || 120;
+    loadAssets(true);
+  });
 
   // Detail nav & decisions
   $("btnBackToGrid").addEventListener("click", closeDetail);
@@ -611,15 +862,17 @@ function bindEvents() {
     });
   });
 
-  // Single-asset ComfyUI execution
+  // Single-asset ComfyUI execution (uses current task's configured templates)
   $("btnSingleReErase").addEventListener("click", () => {
     if (!state.currentAsset) return;
-    const tpl = state.templates.find((t) => t.stage_type === "re_erase")?.name || "braid_re_erase";
+    const t = currentTaskObj();
+    const tpl = t?.erase_template || state.templates.find((x) => x.stage_type === "re_erase")?.name || "braid_re_erase";
     submitComfyJob({ templateName: tpl, assetIds: [state.currentAsset.id] });
   });
   $("btnSingleReAdd").addEventListener("click", () => {
     if (!state.currentAsset) return;
-    const tpl = state.templates.find((t) => t.stage_type === "re_add")?.name || "braid_re_add";
+    const t = currentTaskObj();
+    const tpl = t?.add_template || state.templates.find((x) => x.stage_type === "re_add")?.name || "braid_re_add";
     submitComfyJob({ templateName: tpl, assetIds: [state.currentAsset.id] });
   });
 
@@ -630,6 +883,7 @@ function bindEvents() {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        task_key: state.currentTaskKey,
         facing: $("inpDetFacing").value.trim(),
         framing: $("inpDetFraming").value.trim(),
         camera_angle: $("inpDetCamera").value.trim(),
@@ -712,6 +966,7 @@ function bindEvents() {
 
   // Batch modal
   const openBatch = async () => {
+    syncTaskDefaultsToBatchUI();
     $("modalBatch").classList.remove("hidden");
     if (state.currentProjectId) {
       const jr = await api(`/api/projects/${state.currentProjectId}/jobs`);
@@ -720,7 +975,7 @@ function bindEvents() {
       for (const j of jr.jobs || []) {
         const div = document.createElement("div");
         div.className = "job-row";
-        div.innerHTML = `<span>#${j.id} ${j.template_name} [${j.status}]</span><span>${j.progress}/${j.total} ${j.message || ""}</span>`;
+        div.innerHTML = `<span>#${j.id} [${j.task_key || "braid"}] ${j.template_name} [${j.status}]</span><span>${j.progress}/${j.total} ${j.message || ""}</span>`;
         list.appendChild(div);
       }
     }
@@ -765,6 +1020,7 @@ function bindEvents() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          task_key: state.currentTaskKey,
           output_dir: $("expOutputDir").value.trim(),
           include_auto_adopted: $("expIncAuto").checked,
           include_adopted: $("expIncAdopt").checked,
@@ -781,6 +1037,7 @@ function bindEvents() {
   $("btnExportZip").addEventListener("click", () => {
     if (!state.currentProjectId) return;
     const q = new URLSearchParams({
+      task_key: state.currentTaskKey,
       include_auto_adopted: String($("expIncAuto").checked),
       include_adopted: String($("expIncAdopt").checked),
       include_framing: String($("expIncFraming").checked),

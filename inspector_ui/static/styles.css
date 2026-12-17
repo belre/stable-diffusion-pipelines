@@ -52,6 +52,39 @@ body {
   color: #fff;
   margin-right: 6px;
 }
+.task-selector-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  background: rgba(139, 92, 246, 0.14);
+  border: 1px solid rgba(139, 92, 246, 0.45);
+  border-radius: 10px;
+}
+.task-label {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #d8b4fe;
+  white-space: nowrap;
+}
+.select-task {
+  min-width: 170px;
+  font-weight: 700;
+  border-color: rgba(139, 92, 246, 0.5);
+}
+.pagination-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 14px 18px 28px;
+  flex-wrap: wrap;
+}
+.page-info {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--muted);
+}
 
 /* Status monitor bar */
 .monitor-bar {
