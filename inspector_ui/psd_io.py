@@ -23,13 +23,14 @@ from .db import InspectorDB, to_posix_rel
 
 # Canonical layer names (bottom -> top order in exported PSD)
 PSD_LAYER_SPEC = [
-    ("orig", "rgb", True, "元画像（参照用・編集不要）"),
+    ("orig", "rgb", True, "元画像（最下層・参照用・編集不要）"),
     ("base_before_edit", "rgb", True, "実行前のベース画像（Pass1 または最新）"),
     ("erase_color_hint", "rgb", False, "消去時のカラーヒント（Telea ガイド等）"),
     ("erase_mask", "mask", False, "消去マスク（白＝消去する領域、黒＝保護）"),
     ("add_color_hint", "rgb", False, "付与時のカラーヒント（三つ編み等の色ガイド）"),
     ("add_mask", "mask", False, "付与マスク（白＝付与する領域、黒＝保護）"),
     ("manual_edit", "rgb_optional", False, "完成画像を直接手描き修正した場合のレイヤー（任意）"),
+    ("orig_ref_top", "rgb", False, "元画像コピー（最上層・非表示・位置合わせ確認専用・取込時は無視）"),
 ]
 
 # Layer types stored in asset_layers table
@@ -253,12 +254,26 @@ def build_asset_psd(db: InspectorDB, asset_id: int, task_key: str | None = None)
         ("add_color_hint", load_layer_or_blank("add_color_hint", False), False),
         ("add_mask", load_layer_or_blank("add_mask", True), False),
         ("manual_edit", Image.new("RGBA", (w, h), (0, 0, 0, 0)), False),
+        ("orig_ref_top", orig_img.copy(), False),
     ]
 
     psd_bytes = write_multilayer_psd(layers, (w, h))
     stem = Path(asset["orig_file_name"]).stem
     filename = f"{stem}_asset{asset_id}_{tk}_work.psd"
     return psd_bytes, filename
+
+
+def parse_psd_filename(filename: str) -> tuple[int | None, str | None]:
+    """Extract (asset_id, task_key) from exported filename `<stem>_asset<id>_<task>_work.psd`."""
+    import re
+
+    name = Path(filename).name
+    m = re.search(r"_asset(\d+)(?:_([a-zA-Z0-9_-]+))?_work\.psd$", name, re.IGNORECASE)
+    if not m:
+        return None, None
+    aid = int(m.group(1))
+    tk = m.group(2) if m.group(2) else None
+    return aid, tk
 
 
 def _composite_layer_to_canvas(layer: Any, canvas_size: tuple[int, int]) -> Image.Image:
@@ -327,7 +342,7 @@ def import_asset_psd(
         norm_name = raw_name.lower().replace(" ", "_")
         canonical = LAYER_ALIASES.get(norm_name)
         if not canonical:
-            if norm_name not in ("orig", "base_before_edit", "background"):
+            if norm_name not in ("orig", "orig_ref_top", "base_before_edit", "background"):
                 unrecognized_layers.append(raw_name)
             continue
 

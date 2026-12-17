@@ -24,7 +24,13 @@ from .db import InspectorDB
 from .exporter import export_project_to_dir, export_project_zip_bytes
 from .importer import import_snapshot, import_snapshot_from_zip
 from .prep_runner import PrepJobManager, discover_default_yolo_weights
-from .psd_io import PSD_LAYER_SPEC, build_asset_psd, import_asset_psd, save_single_layer_png
+from .psd_io import (
+    PSD_LAYER_SPEC,
+    build_asset_psd,
+    import_asset_psd,
+    parse_psd_filename,
+    save_single_layer_png,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -351,6 +357,91 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/projects/{project_id}/psd-bulk")
+    async def api_upload_psd_bulk(
+        project_id: int,
+        files: list[UploadFile] = File(...),
+        task_key: str | None = Query(None),
+    ) -> dict[str, Any]:
+        if not db.get_project(project_id):
+            raise HTTPException(status_code=404, detail="Project not found")
+        default_tk = task_key or db.get_default_task_key(project_id)
+        # Fallback index by orig_file_name stem in case user renamed away _asset<id>
+        all_assets = db.list_assets(project_id=project_id, task_key=default_tk, limit=100000)["items"]
+        stem_to_id = {Path(a["orig_file_name"]).stem.lower(): a["id"] for a in all_assets}
+        valid_ids = {a["id"] for a in all_assets}
+
+        results: list[dict[str, Any]] = []
+        updated_count = 0
+        unchanged_count = 0
+        error_count = 0
+
+        for uf in files:
+            fname = uf.filename or "unknown.psd"
+            aid, parsed_tk = parse_psd_filename(fname)
+            tk = parsed_tk or default_tk
+            if aid is None:
+                stem = Path(fname).stem.lower()
+                aid = stem_to_id.get(stem)
+            if aid is None or aid not in valid_ids:
+                error_count += 1
+                results.append(
+                    {
+                        "file_name": fname,
+                        "asset_id": aid,
+                        "task_key": tk,
+                        "status": "error",
+                        "updated_layers": [],
+                        "message": "ファイル名から対象アセットを特定できませんでした（*_asset<ID>_<task>_work.psd 形式を確認してください）",
+                    }
+                )
+                continue
+
+            try:
+                raw = await uf.read()
+                res = import_asset_psd(db, aid, raw, task_key=tk)
+                upd_names = [f"{l['layer_type']}(v{l['version_no']})" for l in res.get("updated_layers", [])]
+                if res.get("manual_revision"):
+                    upd_names.append(f"manual_edit(rev#{res['manual_revision']['id']})")
+                if upd_names:
+                    updated_count += 1
+                    st = "updated"
+                    msg = ", ".join(upd_names)
+                else:
+                    unchanged_count += 1
+                    st = "unchanged"
+                    msg = "変更のあるレイヤーなし"
+                results.append(
+                    {
+                        "file_name": fname,
+                        "asset_id": aid,
+                        "task_key": tk,
+                        "status": st,
+                        "updated_layers": upd_names,
+                        "message": msg,
+                    }
+                )
+            except Exception as exc:
+                error_count += 1
+                results.append(
+                    {
+                        "file_name": fname,
+                        "asset_id": aid,
+                        "task_key": tk,
+                        "status": "error",
+                        "updated_layers": [],
+                        "message": str(exc),
+                    }
+                )
+
+        return {
+            "total": len(files),
+            "updated": updated_count,
+            "unchanged": unchanged_count,
+            "errors": error_count,
+            "results": results,
+        }
 
     # --- ComfyUI Templates, Config, Models, Jobs ---
 

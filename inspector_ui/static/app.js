@@ -1104,6 +1104,68 @@ function bindEvents() {
     $("modalPsdHelp").classList.remove("hidden");
   });
 
+  // Bulk PSD Drop Import Modal
+  const handleBulkPsdFiles = async (fileList) => {
+    if (!state.currentProjectId) return showToast("先にスナップショットを選択してください");
+    const files = Array.from(fileList || []).filter((f) => f.name.toLowerCase().endsWith(".psd"));
+    if (!files.length) return showToast(".psd ファイルを選択してください");
+
+    const sum = $("bulkPsdSummary");
+    const tbl = $("bulkPsdResultTable");
+    const tbody = $("bulkPsdResultBody");
+    sum.textContent = `${files.length} 件の .psd を解析・一括取り込み中...`;
+    sum.classList.remove("hidden");
+    tbl.classList.add("hidden");
+    tbody.innerHTML = "";
+
+    const fd = new FormData();
+    for (const f of files) fd.append("files", f);
+
+    try {
+      const res = await api(
+        `/api/projects/${state.currentProjectId}/psd-bulk?task_key=${encodeURIComponent(state.currentTaskKey)}`,
+        { method: "POST", body: fd },
+      );
+      sum.textContent = `一括取込完了: 全 ${res.total} 件（更新 ${res.updated} / 変更なし ${res.unchanged} / エラー ${res.errors}）`;
+      for (const r of res.results || []) {
+        const tr = document.createElement("tr");
+        const statusLabel = r.status === "updated" ? "✓ 更新" : r.status === "unchanged" ? "− 変更なし" : "✕ エラー";
+        tr.innerHTML = `<td><code>${r.file_name}</code></td><td>${r.asset_id ? `#${r.asset_id} [${r.task_key}]` : "-"}</td><td>${statusLabel}</td><td>${r.message}</td>`;
+        tbody.appendChild(tr);
+      }
+      tbl.classList.remove("hidden");
+      showToast(`PSD 一括取込: ${res.updated} 件更新しました`);
+      await loadProjects(state.currentProjectId, state.currentTaskKey);
+      if (state.currentAsset && !$("detailView").classList.contains("hidden")) {
+        state.currentAsset = await api(`/api/assets/${state.currentAsset.id}?task_key=${encodeURIComponent(state.currentTaskKey)}`);
+        renderDetail();
+      }
+    } catch (err) {
+      sum.textContent = `エラー: ${err.message}`;
+    }
+  };
+
+  $("btnOpenBulkPsd").addEventListener("click", () => {
+    if (!state.currentProjectId) return showToast("先にスナップショットを選択してください");
+    $("bulkPsdSummary").classList.add("hidden");
+    $("bulkPsdResultTable").classList.add("hidden");
+    $("modalBulkPsd").classList.remove("hidden");
+  });
+
+  const bdz = $("bulkPsdDropZone");
+  bdz.addEventListener("click", () => $("inpBulkPsdFiles").click());
+  bdz.addEventListener("dragover", (e) => { e.preventDefault(); bdz.classList.add("dragover"); });
+  bdz.addEventListener("dragleave", () => bdz.classList.remove("dragover"));
+  bdz.addEventListener("drop", (e) => {
+    e.preventDefault();
+    bdz.classList.remove("dragover");
+    handleBulkPsdFiles(e.dataTransfer.files);
+  });
+  $("inpBulkPsdFiles").addEventListener("change", (e) => {
+    handleBulkPsdFiles(e.target.files);
+    e.target.value = "";
+  });
+
   // Keyboard shortcuts in detail view (1-5 decisions, Left/Right nav)
   window.addEventListener("keydown", (e) => {
     if ($("detailView").classList.contains("hidden")) return;

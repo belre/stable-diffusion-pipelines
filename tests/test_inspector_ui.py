@@ -576,3 +576,74 @@ def test_auto_prep_missing_masks_job(tmp_path: Path):
     assert len(calls) == 2
 
 
+def test_psd_top_ref_layer_and_bulk_upload(tmp_path: Path):
+    """Verify top invisible orig_ref_top layer and bulk multi-PSD filename-matched upload."""
+    dataset_dir = _create_sample_dataset(tmp_path / "src_bulk_psd")
+    app = create_app(workspace_dir=tmp_path / "ws_bulk_psd")
+    client = TestClient(app)
+
+    imp = client.post(
+        "/api/projects/import",
+        json={"project_name": "maniol-elvish-revision-001", "source_dir": str(dataset_dir)},
+    ).json()
+    proj_id = imp["project"]["id"]
+    assets = client.get(f"/api/projects/{proj_id}/assets").json()["items"]
+    a1, a2 = assets[0], assets[1]
+
+    # 1. Verify downloaded PSD has orig at bottom (visible) and orig_ref_top at top (invisible)
+    dl1 = client.get(f"/api/assets/{a1['id']}/psd")
+    assert dl1.status_code == 200
+    psd1 = PSDImage.open(io.BytesIO(dl1.content))
+    layer_names = [l.name for l in psd1]
+    assert layer_names[0] == "orig"
+    assert layer_names[-1] == "orig_ref_top"
+    assert psd1[0].visible is True
+    assert psd1[-1].visible is False
+    assert np.array_equal(
+        np.array(psd1[0].topil().convert("RGB")),
+        np.array(psd1[-1].topil().convert("RGB")),
+    )
+
+    # 2. Edit a1's erase_mask (and even toggle orig_ref_top visible=True — must still be ignored!)
+    mod_mask = np.zeros((128, 128, 4), dtype=np.uint8)
+    mod_mask[5:45, 5:45] = [255, 255, 255, 255]
+    layers1 = []
+    for l in psd1:
+        if l.name == "erase_mask":
+            layers1.append(("erase_mask", Image.fromarray(mod_mask, mode="RGBA"), True))
+        elif l.name == "orig_ref_top":
+            layers1.append(("orig_ref_top", l.topil(), True))
+        else:
+            layers1.append((l.name, l.topil() or Image.new("RGBA", (128, 128), (0, 0, 0, 0)), bool(l.visible)))
+    edited_psd1 = write_multilayer_psd(layers1, (128, 128))
+
+    # Leave a2 unchanged
+    dl2 = client.get(f"/api/assets/{a2['id']}/psd")
+    assert dl2.status_code == 200
+
+    # 3. Bulk upload: 1 edited + 1 unchanged + 1 unknown filename
+    fname1 = f"{Path(a1['orig_file_name']).stem}_asset{a1['id']}_braid_work.psd"
+    fname2 = f"{Path(a2['orig_file_name']).stem}_asset{a2['id']}_braid_work.psd"
+    bulk = client.post(
+        f"/api/projects/{proj_id}/psd-bulk",
+        files=[
+            ("files", (fname1, edited_psd1, "image/vnd.adobe.photoshop")),
+            ("files", (fname2, dl2.content, "image/vnd.adobe.photoshop")),
+            ("files", ("unknown_random.psd", dl2.content, "image/vnd.adobe.photoshop")),
+        ],
+    )
+    assert bulk.status_code == 200, bulk.text
+    data = bulk.json()
+    assert data["total"] == 3
+    assert data["updated"] == 1
+    assert data["unchanged"] == 1
+    assert data["errors"] == 1
+
+    # Verify a1 now has erase_mask updated and orig_ref_top did NOT create any unwanted layer/revision
+    a1_after = client.get(f"/api/assets/{a1['id']}").json()
+    assert "erase_mask" in a1_after["active_layers"]
+    assert a1_after["active_layers"]["erase_mask"]["source"] == "psd_upload"
+    assert all(r["stage"] != "manual_edit" for r in a1_after["revisions"])
+
+
+
