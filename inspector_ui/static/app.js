@@ -524,9 +524,15 @@ function openTaskModal() {
 // --- ComfyUI Templates, Config & Jobs ---
 
 async function loadComfyAndTemplates() {
-  const [tplRes, cfgRes] = await Promise.all([api("/api/templates"), api("/api/comfy/config")]);
+  const [tplRes, cfgRes, prepDef] = await Promise.all([
+    api("/api/templates"),
+    api("/api/comfy/config"),
+    api("/api/prep/defaults"),
+  ]);
   state.templates = tplRes.templates || [];
   $("inpComfyUrl").value = cfgRes.comfy_url || "http://127.0.0.1:8188";
+  if (prepDef?.erase_yolo_weights) $("inpPrepYoloWeights").value = prepDef.erase_yolo_weights;
+  if (prepDef?.side) $("selPrepSide").value = prepDef.side;
 
   const sel = $("selTemplate");
   sel.innerHTML = "";
@@ -596,6 +602,9 @@ function collectBatchParams() {
     context_mult: Number($("inpContextMult").value),
     extra_positive: $("inpExtraPos").value.trim(),
     extra_negative: $("inpExtraNeg").value.trim(),
+    auto_prep_if_missing: $("chkAutoPrepMissing")?.checked ?? true,
+    side: $("selPrepSide")?.value || "right",
+    erase_yolo_weights: $("inpPrepYoloWeights")?.value.trim() || "",
   };
   if ($("selCkpt").value) params.ckpt_name = $("selCkpt").value;
   if ($("selLora").value) params.lora_name = $("selLora").value;
@@ -605,6 +614,28 @@ function collectBatchParams() {
     params.seed = Number(rawSeeds);
   }
   return params;
+}
+
+async function submitPrepJob({ assetIds = null, targetStatuses = null, overwrite = false }) {
+  if (!state.currentProjectId) return;
+  const body = {
+    project_id: state.currentProjectId,
+    task_key: state.currentTaskKey,
+    asset_ids: assetIds,
+    target_statuses: targetStatuses,
+    overwrite,
+    params: {
+      side: $("selPrepSide")?.value || "right",
+      erase_yolo_weights: $("inpPrepYoloWeights")?.value.trim() || "",
+    },
+  };
+  const job = await api("/api/jobs/prep", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  showToast(`[${state.currentTaskKey}] マスク自動生成ジョブ #${job.id} を開始しました (${job.total} 枚)`);
+  startPollingJob(job.id);
 }
 
 async function submitComfyJob({ templateName, assetIds = null, targetStatus = null }) {
@@ -862,7 +893,11 @@ function bindEvents() {
     });
   });
 
-  // Single-asset ComfyUI execution (uses current task's configured templates)
+  // Single-asset prep & ComfyUI execution (uses current task's configured templates)
+  $("btnSinglePrep").addEventListener("click", () => {
+    if (!state.currentAsset) return;
+    submitPrepJob({ assetIds: [state.currentAsset.id], overwrite: false });
+  });
   $("btnSingleReErase").addEventListener("click", () => {
     if (!state.currentAsset) return;
     const t = currentTaskObj();
@@ -1000,6 +1035,16 @@ function bindEvents() {
     await submitComfyJob({
       templateName: $("selTemplate").value,
       targetStatus: $("selTargetStatus").value,
+    });
+    $("modalBatch").classList.add("hidden");
+  });
+
+  $("btnRunPrepJob").addEventListener("click", async () => {
+    const raw = $("selPrepTarget").value || "re_erase,re_add";
+    const statuses = raw.split(",").map((s) => s.trim()).filter(Boolean);
+    await submitPrepJob({
+      targetStatuses: statuses,
+      overwrite: $("chkPrepOverwrite").checked,
     });
     $("modalBatch").classList.add("hidden");
   });

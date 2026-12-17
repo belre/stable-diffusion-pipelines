@@ -200,6 +200,7 @@
             <div class="side-card-head">
               <h3>この 1 枚を ComfyUI で再実行</h3>
             </div>
+            <button id="btnSinglePrep" class="btn btn-secondary btn-block btn-pen">⚙ 未生成マスク・ヒントを自動生成</button>
             <div class="single-run-btns">
               <button id="btnSingleReErase" class="btn btn-warn btn-pen">この 1 枚を再消去</button>
               <button id="btnSingleReAdd" class="btn btn-accent btn-pen">この 1 枚を再付与</button>
@@ -355,7 +356,43 @@
           </label>
         </div>
 
+        <label class="toggle-chip">
+          <input type="checkbox" id="chkAutoPrepMissing" checked />
+          <span>マスク未登録のアセットは ComfyUI 実行前に自動生成する (braid_inpaint_prep)</span>
+        </label>
+
         <button id="btnRunBatchJob" class="btn btn-accent btn-block btn-pen">非同期バッチジョブを実行</button>
+
+        <details class="sub-fallback" open>
+          <summary>⚙ 未生成マスク・カラーヒントを先に一括生成する (braid_inpaint_prep)</summary>
+          <div style="display:flex;flex-direction:column;gap:10px;margin-top:10px;">
+            <div class="form-row-2">
+              <label>対象キュー
+                <select id="selPrepTarget" class="select-md">
+                  <option value="re_erase,re_add">再消去 + 再付与 (re_erase, re_add)</option>
+                  <option value="re_erase">再消去のみ (re_erase)</option>
+                  <option value="re_add">再付与のみ (re_add)</option>
+                  <option value="pending">未判定のみ (pending)</option>
+                </select>
+              </label>
+              <label>正解側サイド (side)
+                <select id="selPrepSide" class="select-md">
+                  <option value="right">right (右)</option>
+                  <option value="left">left (左)</option>
+                </select>
+              </label>
+            </div>
+            <label>消去用 YOLO 重みパス（任意・空欄なら骨格＋色推定フォールバック）
+              <input type="text" id="inpPrepYoloWeights" class="input-md" placeholder="例: .../braid_left_yolo11n_best.pt" />
+            </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="chkPrepOverwrite" />
+              <span>すでに登録済みのマスクも上書き再生成する</span>
+            </label>
+            <button id="btnRunPrepJob" class="btn btn-primary btn-block btn-pen">未生成マスク・ヒントを一括生成</button>
+          </div>
+        </details>
+
         <div id="batchJobsList" class="jobs-list"></div>
       </div>
     </div>

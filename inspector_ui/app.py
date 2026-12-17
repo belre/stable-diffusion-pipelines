@@ -23,6 +23,7 @@ from .comfy_runner import (
 from .db import InspectorDB
 from .exporter import export_project_to_dir, export_project_zip_bytes
 from .importer import import_snapshot, import_snapshot_from_zip
+from .prep_runner import PrepJobManager, discover_default_yolo_weights
 from .psd_io import PSD_LAYER_SPEC, build_asset_psd, import_asset_psd, save_single_layer_png
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -81,6 +82,15 @@ class RunJobRequest(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
 
 
+class RunPrepJobRequest(BaseModel):
+    project_id: int
+    task_key: str | None = None
+    target_statuses: list[str] | None = None
+    asset_ids: list[int] | None = None
+    overwrite: bool = False
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
 class ExportRequest(BaseModel):
     task_key: str | None = None
     output_dir: str = ""
@@ -94,6 +104,7 @@ def create_app(
     workspace_dir: Path | str | None = None,
     comfy_url: str | None = None,
     templates_dir: Path | str | None = None,
+    prep_manager: PrepJobManager | None = None,
 ) -> FastAPI:
     ws = Path(workspace_dir or os.environ.get("INSPECTOR_WORKSPACE", "./inspector_workspace")).resolve()
     tdir = Path(templates_dir).resolve() if templates_dir else DEFAULT_TEMPLATES_DIR
@@ -108,10 +119,12 @@ def create_app(
     thumb_cache_dir = ws / ".thumb_cache"
     thumb_cache_dir.mkdir(parents=True, exist_ok=True)
     job_manager = ComfyJobManager(db=db, templates_dir=tdir)
+    pm = prep_manager or PrepJobManager(db=db)
 
     app = FastAPI(title="Inspector WebUI", version="0.1.0")
     app.state.db = db
     app.state.job_manager = job_manager
+    app.state.prep_manager = pm
     app.state.templates_dir = tdir
 
     if STATIC_DIR.is_dir():
@@ -382,6 +395,33 @@ def create_app(
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/prep/defaults")
+    def api_prep_defaults() -> dict[str, Any]:
+        return {
+            "erase_yolo_weights": db.get_setting("prep_erase_yolo_weights", "") or discover_default_yolo_weights(),
+            "side": db.get_setting("prep_side", "right"),
+        }
+
+    @app.post("/api/jobs/prep")
+    def api_submit_prep_job(req: RunPrepJobRequest) -> dict[str, Any]:
+        if not db.get_project(req.project_id):
+            raise HTTPException(status_code=404, detail="Project not found")
+        if req.params.get("erase_yolo_weights") is not None:
+            db.set_setting("prep_erase_yolo_weights", str(req.params.get("erase_yolo_weights", "")).strip())
+        if req.params.get("side"):
+            db.set_setting("prep_side", str(req.params.get("side")))
+        try:
+            return pm.submit_prep_job(
+                project_id=req.project_id,
+                task_key=req.task_key,
+                target_statuses=req.target_statuses,
+                asset_ids=req.asset_ids,
+                overwrite=req.overwrite,
+                params=req.params,
+            )
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

@@ -488,3 +488,91 @@ def test_multi_part_task_switching_and_pagination(tmp_path: Path):
     assert psd_arm.status_code == 200
     assert "_armband_work.psd" in psd_arm.headers["content-disposition"]
 
+
+def test_auto_prep_missing_masks_job(tmp_path: Path):
+    """Verify /api/jobs/prep generates missing masks/hints and skips assets that already have all layers."""
+    from inspector_ui.db import InspectorDB
+    from inspector_ui.prep_runner import PrepJobManager
+
+    # Raw folder import (no prep CSV -> zero masks registered initially)
+    raw_dir = tmp_path / "raw_imgs"
+    _make_solid_png(raw_dir / "side_right" / "cowboy_shot" / "img_a.png", (100, 110, 120))
+    _make_solid_png(raw_dir / "side_right" / "cowboy_shot" / "img_b.png", (130, 140, 150))
+
+    ws = tmp_path / "ws_prep"
+    db = InspectorDB(ws)
+    calls: list[str] = []
+
+    def fake_prep_fn(items_df: pd.DataFrame, wholebody, output_dir: str, params: dict) -> pd.DataFrame:
+        out = Path(output_dir)
+        rows = []
+        for r in items_df.itertuples(index=False):
+            calls.append(str(r.file_name))
+            em = _make_mask_png(out / f"{r.file_name}_em.png", (10, 10, 40, 40))
+            eg = _make_solid_png(out / f"{r.file_name}_eg.png", (90, 90, 90))
+            am = _make_mask_png(out / f"{r.file_name}_am.png", (60, 20, 100, 90))
+            ag = _make_solid_png(out / f"{r.file_name}_ag.png", (200, 50, 50))
+            rows.append(
+                {
+                    "file_name": r.file_name,
+                    "status": "ok",
+                    "erase_mask_path": str(em),
+                    "erase_guided_path": str(eg),
+                    "mask_path": str(am),
+                    "guided_path": str(ag),
+                }
+            )
+        return pd.DataFrame(rows)
+
+    pm = PrepJobManager(db=db, wholebody_factory=lambda dev: object(), prep_fn=fake_prep_fn)
+    app = create_app(workspace_dir=ws, prep_manager=pm)
+    client = TestClient(app)
+
+    imp = client.post(
+        "/api/projects/import",
+        json={"project_name": "maniol-elvish-revision-001", "source_dir": str(raw_dir)},
+    ).json()
+    proj_id = imp["project"]["id"]
+    assets = client.get(f"/api/projects/{proj_id}/assets").json()["items"]
+    assert len(assets) == 2
+
+    # Tag img_a as re_erase, img_b as re_add
+    client.patch(f"/api/assets/{assets[0]['id']}", json={"status": "re_erase"})
+    client.patch(f"/api/assets/{assets[1]['id']}", json={"status": "re_add"})
+
+    # Run prep job for re_erase + re_add
+    jres = client.post(
+        "/api/jobs/prep",
+        json={"project_id": proj_id, "target_statuses": ["re_erase", "re_add"], "overwrite": False},
+    )
+    assert jres.status_code == 200, jres.text
+    job_id = jres.json()["id"]
+
+    for _ in range(50):
+        jst = client.get(f"/api/jobs/{job_id}").json()
+        if jst["status"] in ("completed", "completed_with_errors", "failed"):
+            break
+        time.sleep(0.05)
+    assert jst["status"] == "completed", jst
+    assert len(calls) == 2
+
+    # Verify all 4 layers are registered with source=auto_prep
+    a0 = client.get(f"/api/assets/{assets[0]['id']}").json()
+    assert set(a0["active_layers"].keys()) == {"erase_mask", "erase_color_hint", "add_mask", "add_color_hint"}
+    assert a0["active_layers"]["add_mask"]["source"] == "auto_prep"
+
+    # Re-running without overwrite should skip both assets (no additional calls)
+    jres2 = client.post(
+        "/api/jobs/prep",
+        json={"project_id": proj_id, "target_statuses": ["re_erase", "re_add"], "overwrite": False},
+    )
+    job_id2 = jres2.json()["id"]
+    for _ in range(50):
+        jst2 = client.get(f"/api/jobs/{job_id2}").json()
+        if jst2["status"] in ("completed", "completed_with_errors", "failed"):
+            break
+        time.sleep(0.05)
+    assert jst2["status"] == "completed"
+    assert len(calls) == 2
+
+

@@ -394,11 +394,34 @@ class ComfyJobManager:
         self.db.update_job(job_id, status="running", message=f"開始 [{task_key}]: {len(assets)} 枚 × {len(seeds)} シード")
         done = 0
         errors = 0
+        auto_prep = bool(params.get("auto_prep_if_missing", False))
+        wholebody_cache = None
 
         try:
             for asset in assets:
                 aid = asset["id"]
                 active_layers = asset.get("active_layers", {})
+                if mask_layer not in active_layers and auto_prep:
+                    try:
+                        from .prep_runner import ensure_asset_prep_layers, load_wholebody_model
+
+                        if wholebody_cache is None:
+                            self.db.update_job(job_id, message="マスク自動生成のため Wholebody 初期化中...")
+                            wholebody_cache = load_wholebody_model(params.get("prep_device"))
+                        prep_res = ensure_asset_prep_layers(
+                            db=self.db,
+                            asset=asset,
+                            task_key=task_key,
+                            params=params,
+                            wholebody=wholebody_cache,
+                            overwrite=False,
+                        )
+                        write_log(f"[AUTO-PREP] asset#{aid}: {prep_res}")
+                        asset = self.db.get_asset(aid, include_details=True, task_key=task_key) or asset
+                        active_layers = asset.get("active_layers", {})
+                    except Exception as exc:
+                        write_log(f"[AUTO-PREP-ERR] asset#{aid}: {exc}")
+
                 if mask_layer not in active_layers:
                     msg = f"[SKIP] asset#{aid} ({asset['orig_file_name']}): タスク '{task_key}' のマスク '{mask_layer}' が未登録"
                     write_log(msg)
