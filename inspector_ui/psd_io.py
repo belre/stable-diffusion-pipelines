@@ -64,48 +64,38 @@ LAYER_ALIASES = {
 }
 
 
-def _packbits_encode_row(row_bytes: bytes) -> bytes:
-    """Adobe PackBits RLE encoder for a single scanline."""
-    n = len(row_bytes)
+def _packbits_constant_row(width: int, value: int) -> bytes:
+    """O(1) PackBits RLE for a constant scanline of `width` pixels with byte `value`."""
     out = bytearray()
-    i = 0
-    while i < n:
-        # Check for run of identical bytes (length >= 3)
-        run_end = i + 1
-        b0 = row_bytes[i]
-        while run_end < n and run_end - i < 128 and row_bytes[run_end] == b0:
-            run_end += 1
-        run_len = run_end - i
-        if run_len >= 3:
-            out.append((257 - run_len) & 0xFF)
-            out.append(b0)
-            i = run_end
-            continue
-
-        # Collect literal bytes until a run of >= 3 or 128 bytes
-        lit_start = i
-        i += 1
-        while i < n and (i - lit_start) < 128:
-            if i + 2 < n and row_bytes[i] == row_bytes[i + 1] == row_bytes[i + 2]:
-                break
-            i += 1
-        lit_len = i - lit_start
-        out.append((lit_len - 1) & 0xFF)
-        out.extend(row_bytes[lit_start:i])
+    rem = width
+    v = int(value) & 0xFF
+    while rem > 0:
+        if rem >= 3:
+            run = min(rem, 128)
+            out.append((257 - run) & 0xFF)
+            out.append(v)
+            rem -= run
+        else:
+            out.append(rem - 1)
+            out.extend([v] * rem)
+            rem = 0
     return bytes(out)
 
 
-def _encode_channel_rle(ch_2d: np.ndarray) -> bytes:
-    """Encode a 2D uint8 channel (H, W) with PSD PackBits RLE (compression=1)."""
-    h = ch_2d.shape[0]
-    row_chunks: list[bytes] = []
-    row_lengths: list[int] = []
-    for y in range(h):
-        enc = _packbits_encode_row(ch_2d[y].tobytes())
-        row_chunks.append(enc)
-        row_lengths.append(len(enc))
-    header = struct.pack(">H", 1) + struct.pack(f">{h}H", *row_lengths)
-    return header + b"".join(row_chunks)
+def _encode_channel_fast(ch_2d: np.ndarray) -> bytes:
+    """
+    Fast PSD channel encoder (zero Python pixel loops, expects contiguous 2D uint8 array):
+    - Constant channel (all-black mask, opaque alpha=255, empty layer): O(1) PackBits RLE (compression=1)
+    - Non-constant image channel: raw bytes (compression=0) at C memcpy speed
+    """
+    h, w = ch_2d.shape
+    v0 = int(ch_2d[0, 0])
+    # Fast reject on corners/center before full-array scan
+    if ch_2d[h >> 1, w >> 1] == v0 and ch_2d[-1, -1] == v0 and int(ch_2d.min()) == v0 and int(ch_2d.max()) == v0:
+        row_enc = _packbits_constant_row(w, v0)
+        row_len = len(row_enc)
+        return struct.pack(">H", 1) + struct.pack(f">{h}H", *([row_len] * h)) + (row_enc * h)
+    return b"\x00\x00" + ch_2d.tobytes()
 
 
 def _pascal_string_padded4(name: str) -> bytes:
@@ -120,93 +110,89 @@ def write_multilayer_psd(
     canvas_size: tuple[int, int],
 ) -> bytes:
     """
-    Build a standards-compliant 8-bit RGBA Adobe PSD (Version 1, PackBits RLE)
+    Build a standards-compliant 8-bit RGBA Adobe PSD (Version 1)
     from a bottom-to-top list of (name, PIL_Image, visible).
     """
     w, h = canvas_size
     prepared: list[tuple[str, np.ndarray, bool]] = []
+    # Deduplicate identical PIL Image object ids (e.g. orig == base_before_edit == orig_ref_top)
+    encoded_cache: dict[int, list[tuple[int, bytes]]] = {}
+
+    layer_records: list[bytes] = []
+    channel_data_blocks: list[bytes] = []
+
     for name, img, visible in layers:
-        rgba = img.convert("RGBA")
-        if rgba.size != (w, h):
-            rgba = rgba.resize((w, h), Image.Resampling.LANCZOS)
-        prepared.append((name, np.array(rgba, dtype=np.uint8), visible))
+        img_id = id(img)
+        if img_id in encoded_cache:
+            encoded_chs = encoded_cache[img_id]
+            arr = None
+        else:
+            rgba = img if img.mode == "RGBA" else img.convert("RGBA")
+            if rgba.size != (w, h):
+                rgba = rgba.resize((w, h), Image.Resampling.LANCZOS)
+            arr = np.asarray(rgba, dtype=np.uint8)
+            planar = np.ascontiguousarray(arr.transpose(2, 0, 1))
+            encoded_chs = [
+                (-1, _encode_channel_fast(planar[3])),
+                (0, _encode_channel_fast(planar[0])),
+                (1, _encode_channel_fast(planar[1])),
+                (2, _encode_channel_fast(planar[2])),
+            ]
+            encoded_cache[img_id] = encoded_chs
+        if visible:
+            if arr is None:
+                rgba = img if img.mode == "RGBA" else img.convert("RGBA")
+                if rgba.size != (w, h):
+                    rgba = rgba.resize((w, h), Image.Resampling.LANCZOS)
+                arr = np.asarray(rgba, dtype=np.uint8)
+            prepared.append((name, arr, True))
 
-    # Pre-encode all layer channels (channel IDs: -1=A, 0=R, 1=G, 2=B)
-    layer_records = bytearray()
-    channel_data_blocks = bytearray()
-
-    for name, arr, visible in prepared:
-        ch_order = [(-1, arr[:, :, 3]), (0, arr[:, :, 0]), (1, arr[:, :, 1]), (2, arr[:, :, 2])]
-        encoded_chs = [(cid, _encode_channel_rle(ch_2d)) for cid, ch_2d in ch_order]
-
-        # Layer bounding box: top, left, bottom, right
-        layer_records.extend(struct.pack(">iiii", 0, 0, h, w))
-        layer_records.extend(struct.pack(">H", len(encoded_chs)))
-        for cid, enc in encoded_chs:
-            layer_records.extend(struct.pack(">hI", cid, len(enc)))
-
-        # Blend mode signature + key ('norm'), opacity=255, clipping=0, flags (bit1=hidden), filler=0
         flags = 0 if visible else 2
-        layer_records.extend(b"8BIMnorm")
-        layer_records.extend(struct.pack(">BBBB", 255, 0, flags, 0))
-
-        # Extra data: mask len (0) + blending ranges len (0) + padded Pascal layer name
         extra = struct.pack(">II", 0, 0) + _pascal_string_padded4(name)
-        layer_records.extend(struct.pack(">I", len(extra)))
-        layer_records.extend(extra)
+        rec = bytearray()
+        rec.extend(struct.pack(">iiiiH", 0, 0, h, w, len(encoded_chs)))
+        for cid, enc in encoded_chs:
+            rec.extend(struct.pack(">hI", cid, len(enc)))
+        rec.extend(b"8BIMnorm")
+        rec.extend(struct.pack(">BBBBI", 255, 0, flags, 0, len(extra)))
+        rec.extend(extra)
+        layer_records.append(bytes(rec))
 
         for _, enc in encoded_chs:
-            channel_data_blocks.extend(enc)
+            channel_data_blocks.append(enc)
 
-    # Layer Info section (must be padded to even byte count)
-    layer_info_body = struct.pack(">h", len(prepared)) + bytes(layer_records) + bytes(channel_data_blocks)
-    if len(layer_info_body) % 2 == 1:
-        layer_info_body += b"\x00"
+    layer_records_bytes = b"".join(layer_records)
+    channel_data_bytes = b"".join(channel_data_blocks)
+    layer_info_len = 2 + len(layer_records_bytes) + len(channel_data_bytes)
+    pad_byte = b"\x00" if (layer_info_len % 2 == 1) else b""
+    layer_info_len += len(pad_byte)
 
-    # Layer and Mask Information = Layer Info + Global Layer Mask Info (len=0)
-    layer_and_mask_body = (
-        struct.pack(">I", len(layer_info_body))
-        + layer_info_body
-        + struct.pack(">I", 0)
-    )
-
-    # Merged composite preview (bottom-most visible layer or first layer)
-    merged = Image.new("RGBA", (w, h), (0, 0, 0, 255))
-    for _, arr, visible in prepared:
-        if visible:
+    # Merged composite preview (fast-path when top visible layer is fully opaque)
+    if prepared and int(prepared[-1][1][:, :, 3].min()) == 255:
+        merged_np = prepared[-1][1]
+    else:
+        merged = Image.new("RGBA", (w, h), (0, 0, 0, 255))
+        for _, arr, _ in prepared:
             merged = Image.alpha_composite(merged, Image.fromarray(arr, mode="RGBA"))
-    merged_np = np.array(merged, dtype=np.uint8)
+        merged_np = np.asarray(merged, dtype=np.uint8)
 
-    # Composite Image Data Section (compression=1 PackBits, planar R, G, B, A)
-    comp_row_lengths: list[int] = []
-    comp_chunks: list[bytes] = []
-    for c_idx in (0, 1, 2, 3):
-        ch = merged_np[:, :, c_idx]
-        for y in range(h):
-            enc = _packbits_encode_row(ch[y].tobytes())
-            comp_row_lengths.append(len(enc))
-            comp_chunks.append(enc)
-    image_data_section = (
-        struct.pack(">H", 1)
-        + struct.pack(f">{len(comp_row_lengths)}H", *comp_row_lengths)
-        + b"".join(comp_chunks)
+    planar_merged = np.ascontiguousarray(merged_np.transpose(2, 0, 1), dtype=np.uint8).tobytes()
+    layer_and_mask_len = 4 + layer_info_len + 4
+
+    return b"".join(
+        [
+            b"8BPS",
+            struct.pack(">H6sHIIHH", 1, b"\x00" * 6, 4, h, w, 8, 3),
+            struct.pack(">III", 0, 0, layer_and_mask_len),
+            struct.pack(">Ih", layer_info_len, len(layers)),
+            layer_records_bytes,
+            channel_data_bytes,
+            pad_byte,
+            struct.pack(">I", 0),
+            b"\x00\x00",
+            planar_merged,
+        ]
     )
-
-    # Assemble full PSD
-    out = bytearray()
-    # 1. File Header (26 bytes): 8BPS, version=1, reserved=6B, channels=4, H, W, depth=8, mode=3(RGB)
-    out.extend(b"8BPS")
-    out.extend(struct.pack(">H6sHIIHH", 1, b"\x00" * 6, 4, h, w, 8, 3))
-    # 2. Color Mode Data (0)
-    out.extend(struct.pack(">I", 0))
-    # 3. Image Resources (0)
-    out.extend(struct.pack(">I", 0))
-    # 4. Layer and Mask Info
-    out.extend(struct.pack(">I", len(layer_and_mask_body)))
-    out.extend(layer_and_mask_body)
-    # 5. Image Data
-    out.extend(image_data_section)
-    return bytes(out)
 
 
 def _image_pixel_sha256(img: Image.Image, mode: str) -> str:
@@ -228,9 +214,14 @@ def build_asset_psd(db: InspectorDB, asset_id: int, task_key: str | None = None)
     # Choose base_before_edit: prefer task's pass1_rel_path if available, else current_rel_path
     base_rel = asset.get("pass1_rel_path") or asset.get("current_rel_path") or asset["orig_rel_path"]
     base_path = db.resolve_path(base_rel)
-    base_img = Image.open(base_path).convert("RGBA") if base_path.is_file() else orig_img.copy()
+    if base_path == orig_path or not base_path.is_file():
+        base_img = orig_img
+    else:
+        base_img = Image.open(base_path).convert("RGBA")
 
     active_layers = asset.get("active_layers", {})
+    blank_mask = Image.new("RGBA", (w, h), (0, 0, 0, 255))
+    blank_transparent = Image.new("RGBA", (w, h), (0, 0, 0, 0))
 
     def load_layer_or_blank(layer_type: str, is_mask: bool) -> Image.Image:
         info = active_layers.get(layer_type)
@@ -242,9 +233,7 @@ def build_asset_psd(db: InspectorDB, asset_id: int, task_key: str | None = None)
                     l_im = im.convert("L")
                     return Image.merge("RGBA", (l_im, l_im, l_im, Image.new("L", l_im.size, 255)))
                 return im.convert("RGBA")
-        if is_mask:
-            return Image.new("RGBA", (w, h), (0, 0, 0, 255))
-        return Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        return blank_mask if is_mask else blank_transparent
 
     layers: list[tuple[str, Image.Image, bool]] = [
         ("orig", orig_img, True),
@@ -253,8 +242,8 @@ def build_asset_psd(db: InspectorDB, asset_id: int, task_key: str | None = None)
         ("erase_mask", load_layer_or_blank("erase_mask", True), False),
         ("add_color_hint", load_layer_or_blank("add_color_hint", False), False),
         ("add_mask", load_layer_or_blank("add_mask", True), False),
-        ("manual_edit", Image.new("RGBA", (w, h), (0, 0, 0, 0)), False),
-        ("orig_ref_top", orig_img.copy(), False),
+        ("manual_edit", blank_transparent, False),
+        ("orig_ref_top", orig_img, False),
     ]
 
     psd_bytes = write_multilayer_psd(layers, (w, h))
@@ -276,16 +265,12 @@ def parse_psd_filename(filename: str) -> tuple[int | None, str | None]:
     return aid, tk
 
 
-def build_bulk_psd_zip(
+def collect_bulk_psd_targets(
     db: InspectorDB,
     project_id: int,
     task_key: str | None = None,
     statuses: list[str] | None = None,
-) -> tuple[bytes, str, int]:
-    """Bundle working .psd files for all assets matching statuses into a single .zip archive."""
-    import zipfile
-    from datetime import datetime, timezone
-
+) -> tuple[dict[str, Any], str, list[str], list[dict[str, Any]]]:
     proj = db.get_project(project_id)
     if not proj:
         raise KeyError(f"Project {project_id} not found")
@@ -302,13 +287,51 @@ def build_bulk_psd_zip(
             if item["id"] not in seen_ids:
                 seen_ids.add(item["id"])
                 target_assets.append(item)
+    return proj, tk, target_statuses, target_assets
 
+
+def build_bulk_psd_zip_to_file(
+    db: InspectorDB,
+    project_id: int,
+    out_zip_path: Path,
+    task_key: str | None = None,
+    statuses: list[str] | None = None,
+    on_progress: Any = None,
+) -> int:
+    """Write working .psd files directly to a disk .zip file with fast deflate (compresslevel=1)."""
+    import zipfile
+
+    _, tk, target_statuses, target_assets = collect_bulk_psd_targets(db, project_id, task_key, statuses)
+    if not target_assets:
+        raise ValueError(f"対象ステータス ({', '.join(target_statuses)}) に該当するアセットが 0 件です")
+
+    out_zip_path.parent.mkdir(parents=True, exist_ok=True)
+    total = len(target_assets)
+    with zipfile.ZipFile(out_zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+        for idx, asset in enumerate(target_assets, start=1):
+            psd_bytes, fname = build_asset_psd(db, asset["id"], task_key=tk)
+            zf.writestr(fname, psd_bytes)
+            if on_progress is not None:
+                on_progress(idx, total, fname)
+    return total
+
+
+def build_bulk_psd_zip(
+    db: InspectorDB,
+    project_id: int,
+    task_key: str | None = None,
+    statuses: list[str] | None = None,
+) -> tuple[bytes, str, int]:
+    """Bundle working .psd files for all assets matching statuses into a single .zip archive."""
+    import zipfile
+    from datetime import datetime, timezone
+
+    proj, tk, target_statuses, target_assets = collect_bulk_psd_targets(db, project_id, task_key, statuses)
     if not target_assets:
         raise ValueError(f"対象ステータス ({', '.join(target_statuses)}) に該当するアセットが 0 件です")
 
     buf = io.BytesIO()
-    # PSD channels are already PackBits RLE compressed, so ZIP_STORED is fast with minimal overhead
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
         for asset in target_assets:
             psd_bytes, fname = build_asset_psd(db, asset["id"], task_key=tk)
             zf.writestr(fname, psd_bytes)

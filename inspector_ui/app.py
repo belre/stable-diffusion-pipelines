@@ -20,7 +20,7 @@ from .comfy_runner import (
     check_comfy_models,
     list_templates,
 )
-from .db import InspectorDB
+from .db import InspectorDB, to_posix_rel
 from .exporter import export_project_to_dir, export_project_zip_bytes
 from .importer import import_snapshot, import_snapshot_from_zip
 from .prep_runner import PrepJobManager, discover_default_yolo_weights
@@ -28,6 +28,8 @@ from .psd_io import (
     PSD_LAYER_SPEC,
     build_asset_psd,
     build_bulk_psd_zip,
+    build_bulk_psd_zip_to_file,
+    collect_bulk_psd_targets,
     import_asset_psd,
     parse_psd_filename,
     save_single_layer_png,
@@ -358,6 +360,93 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/projects/{project_id}/psd-bulk-zip-job")
+    def api_start_psd_bulk_zip_job(
+        project_id: int,
+        task_key: str | None = Query(None),
+        statuses: str = Query("re_erase,re_add"),
+    ) -> dict[str, Any]:
+        import threading
+        from datetime import datetime, timezone
+
+        st_list = [s.strip() for s in statuses.split(",") if s.strip()]
+        try:
+            proj, tk, target_statuses, target_assets = collect_bulk_psd_targets(
+                db=db,
+                project_id=project_id,
+                task_key=task_key,
+                statuses=st_list,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if not target_assets:
+            raise HTTPException(
+                status_code=400,
+                detail=f"対象ステータス ({', '.join(target_statuses)}) に該当するアセットが 0 件です",
+            )
+
+        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        st_tag = "_".join(target_statuses)
+        zip_name = f"{proj['slug']}_{tk}_{st_tag}_psds_{ts}.zip"
+        out_zip = db.resolve_path(proj["storage_rel_dir"]) / "exports" / zip_name
+        out_zip.parent.mkdir(parents=True, exist_ok=True)
+        zip_rel = to_posix_rel(out_zip, db.workspace_dir)
+
+        job = db.create_job(
+            project_id=project_id,
+            job_type="psd_bulk_zip",
+            template_name="psd_bulk_zip",
+            params={
+                "statuses": target_statuses,
+                "download_rel_path": zip_rel,
+                "download_name": zip_name,
+            },
+            total=len(target_assets),
+            task_key=tk,
+        )
+
+        def _worker() -> None:
+            db.update_job(job["id"], status="running", message=f"PSD ZIP 生成中 (0/{len(target_assets)})")
+            try:
+                def _cb(done: int, total: int, fname: str) -> None:
+                    db.update_job(job["id"], progress=done, message=f"生成中: {fname} ({done}/{total})")
+
+                count = build_bulk_psd_zip_to_file(
+                    db=db,
+                    project_id=project_id,
+                    out_zip_path=out_zip,
+                    task_key=tk,
+                    statuses=target_statuses,
+                    on_progress=_cb,
+                )
+                size_mb = out_zip.stat().st_size / (1024 * 1024)
+                db.update_job(
+                    job["id"],
+                    status="completed",
+                    progress=count,
+                    message=f"ZIP 準備完了 ({count} 枚 / {size_mb:.1f} MB)",
+                    finished=True,
+                )
+            except Exception as exc:
+                db.update_job(job["id"], status="failed", message=str(exc), finished=True)
+
+        threading.Thread(target=_worker, daemon=True, name=f"psd-zip-{job['id']}").start()
+        return job
+
+    @app.get("/api/jobs/{job_id}/download")
+    def api_download_job_artifact(job_id: int) -> FileResponse:
+        job = db.get_job(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Job not found")
+        rel = job.get("params", {}).get("download_rel_path")
+        dname = job.get("params", {}).get("download_name") or "download.zip"
+        if not rel:
+            raise HTTPException(status_code=404, detail="No downloadable artifact for this job")
+        target = db.resolve_path(rel)
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="Artifact file not ready or missing")
+        return FileResponse(target, media_type="application/zip", filename=dname)
 
     @app.get("/api/projects/{project_id}/psd-bulk.zip")
     def api_download_psd_bulk_zip(

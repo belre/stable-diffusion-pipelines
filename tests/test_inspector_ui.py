@@ -658,6 +658,23 @@ def test_psd_top_ref_layer_and_bulk_upload(tmp_path: Path):
         psd_check = PSDImage.open(io.BytesIO(zf.read(fname1)))
         assert psd_check[-1].name == "orig_ref_top"
 
+    # 5. Async disk-backed bulk PSD ZIP job + streaming FileResponse download
+    zjob = client.post(f"/api/projects/{proj_id}/psd-bulk-zip-job", params={"statuses": "re_erase,re_add"})
+    assert zjob.status_code == 200, zjob.text
+    zjob_id = zjob.json()["id"]
+    for _ in range(50):
+        zst = client.get(f"/api/jobs/{zjob_id}").json()
+        if zst["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.05)
+    assert zst["status"] == "completed", zst
+    assert zst["progress"] == 2
+    zfile = client.get(f"/api/jobs/{zjob_id}/download")
+    assert zfile.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(zfile.content), "r") as zf:
+        assert set(zf.namelist()) == {fname1, fname2}
+
+
 
 
 

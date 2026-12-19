@@ -672,6 +672,10 @@ function startPollingJob(jobId) {
         clearInterval(state.pollTimer);
         showToast(`ジョブ #${job.id} 終了: ${job.message}`, 4500);
         setTimeout(() => $("jobBanner").classList.add("hidden"), 5000);
+        if (job.job_type === "psd_bulk_zip" && job.status === "completed") {
+          window.location.href = `/api/jobs/${job.id}/download`;
+          return;
+        }
         await loadProjects(state.currentProjectId, state.currentTaskKey);
         if (state.currentAsset && !$("detailView").classList.contains("hidden")) {
           state.currentAsset = await api(`/api/assets/${state.currentAsset.id}?task_key=${encodeURIComponent(state.currentTaskKey)}`);
@@ -1163,15 +1167,23 @@ function bindEvents() {
   });
 
   $("selBulkPsdStatuses").addEventListener("change", updateBulkPsdDlInfo);
-  $("btnDownloadBulkPsdZip").addEventListener("click", () => {
+  $("btnDownloadBulkPsdZip").addEventListener("click", async () => {
     if (!state.currentProjectId) return;
     const statuses = $("selBulkPsdStatuses").value || "re_erase,re_add";
     const q = new URLSearchParams({
       task_key: state.currentTaskKey,
       statuses,
     });
-    showToast("作業用 .psd の .zip を作成してダウンロードしています...");
-    window.location.href = `/api/projects/${state.currentProjectId}/psd-bulk.zip?${q.toString()}`;
+    try {
+      const job = await api(`/api/projects/${state.currentProjectId}/psd-bulk-zip-job?${q.toString()}`, {
+        method: "POST",
+      });
+      $("modalBulkPsd").classList.add("hidden");
+      showToast(`PSD ZIP 生成開始 (${job.total} 枚) — 完了後に自動ダウンロードします`);
+      startPollingJob(job.id);
+    } catch (err) {
+      showToast(`エラー: ${err.message}`, 4500);
+    }
   });
 
   const bdz = $("bulkPsdDropZone");
