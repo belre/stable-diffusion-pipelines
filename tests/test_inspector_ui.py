@@ -645,5 +645,19 @@ def test_psd_top_ref_layer_and_bulk_upload(tmp_path: Path):
     assert a1_after["active_layers"]["erase_mask"]["source"] == "psd_upload"
     assert all(r["stage"] != "manual_edit" for r in a1_after["revisions"])
 
+    # 4. Bulk PSD ZIP download for re_erase + re_add
+    client.patch(f"/api/assets/{a1['id']}", json={"status": "re_erase"})
+    client.patch(f"/api/assets/{a2['id']}", json={"status": "re_add"})
+    zdl = client.get(f"/api/projects/{proj_id}/psd-bulk.zip", params={"statuses": "re_erase,re_add"})
+    assert zdl.status_code == 200, zdl.text
+    assert zdl.headers.get("x-psd-count") == "2"
+    with zipfile.ZipFile(io.BytesIO(zdl.content), "r") as zf:
+        znames = zf.namelist()
+        assert len(znames) == 2
+        assert fname1 in znames and fname2 in znames
+        psd_check = PSDImage.open(io.BytesIO(zf.read(fname1)))
+        assert psd_check[-1].name == "orig_ref_top"
+
+
 
 

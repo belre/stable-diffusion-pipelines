@@ -276,6 +276,49 @@ def parse_psd_filename(filename: str) -> tuple[int | None, str | None]:
     return aid, tk
 
 
+def build_bulk_psd_zip(
+    db: InspectorDB,
+    project_id: int,
+    task_key: str | None = None,
+    statuses: list[str] | None = None,
+) -> tuple[bytes, str, int]:
+    """Bundle working .psd files for all assets matching statuses into a single .zip archive."""
+    import zipfile
+    from datetime import datetime, timezone
+
+    proj = db.get_project(project_id)
+    if not proj:
+        raise KeyError(f"Project {project_id} not found")
+    tk = task_key or db.get_default_task_key(project_id)
+    target_statuses = [s.strip() for s in (statuses or ["re_erase", "re_add"]) if s.strip()]
+    if not target_statuses:
+        target_statuses = ["re_erase", "re_add"]
+
+    seen_ids: set[int] = set()
+    target_assets: list[dict[str, Any]] = []
+    for st in target_statuses:
+        listed = db.list_assets(project_id=project_id, task_key=tk, status=st, limit=10000)
+        for item in listed["items"]:
+            if item["id"] not in seen_ids:
+                seen_ids.add(item["id"])
+                target_assets.append(item)
+
+    if not target_assets:
+        raise ValueError(f"対象ステータス ({', '.join(target_statuses)}) に該当するアセットが 0 件です")
+
+    buf = io.BytesIO()
+    # PSD channels are already PackBits RLE compressed, so ZIP_STORED is fast with minimal overhead
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        for asset in target_assets:
+            psd_bytes, fname = build_asset_psd(db, asset["id"], task_key=tk)
+            zf.writestr(fname, psd_bytes)
+
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    st_tag = "_".join(target_statuses)
+    zip_name = f"{proj['slug']}_{tk}_{st_tag}_psds_{ts}.zip"
+    return buf.getvalue(), zip_name, len(target_assets)
+
+
 def _composite_layer_to_canvas(layer: Any, canvas_size: tuple[int, int]) -> Image.Image:
     """Render a psd-tools layer aligned onto the full canvas size (works even when hidden)."""
     w, h = canvas_size

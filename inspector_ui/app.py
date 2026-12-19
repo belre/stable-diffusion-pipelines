@@ -27,6 +27,7 @@ from .prep_runner import PrepJobManager, discover_default_yolo_weights
 from .psd_io import (
     PSD_LAYER_SPEC,
     build_asset_psd,
+    build_bulk_psd_zip,
     import_asset_psd,
     parse_psd_filename,
     save_single_layer_png,
@@ -357,6 +358,33 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/projects/{project_id}/psd-bulk.zip")
+    def api_download_psd_bulk_zip(
+        project_id: int,
+        task_key: str | None = Query(None),
+        statuses: str = Query("re_erase,re_add"),
+    ) -> Response:
+        st_list = [s.strip() for s in statuses.split(",") if s.strip()]
+        try:
+            zbytes, filename, count = build_bulk_psd_zip(
+                db=db,
+                project_id=project_id,
+                task_key=task_key,
+                statuses=st_list,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return Response(
+            content=zbytes,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "X-PSD-Count": str(count),
+            },
+        )
 
     @app.post("/api/projects/{project_id}/psd-bulk")
     async def api_upload_psd_bulk(

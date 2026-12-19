@@ -21,7 +21,7 @@
     </div>
     <div class="topbar-right">
       <div id="comfyStatusPill" class="status-pill offline" title="ComfyUI 接続設定を開く">ComfyUI: 未確認</div>
-      <button id="btnOpenBulkPsd" class="btn btn-secondary">⬆ PSD 一括取込</button>
+      <button id="btnOpenBulkPsd" class="btn btn-secondary">⇅ PSD 一括 DL / 取込</button>
       <button id="btnOpenBatch" class="btn btn-accent">ComfyUI バッチ実行</button>
       <button id="btnOpenExport" class="btn btn-secondary">最終書き出し</button>
     </div>
@@ -543,15 +543,33 @@
     </div>
   </div>
 
-  <!-- MODAL: Bulk PSD Drop Import -->
+  <!-- MODAL: Bulk PSD ZIP Download & Drop Import -->
   <div id="modalBulkPsd" class="modal hidden">
     <div class="modal-card modal-lg">
       <div class="modal-head">
-        <h2>複数 .psd 一括ドロップ取込（ファイル名自動照合）</h2>
+        <h2>複数 .psd 一括ダウンロード (.zip) &amp; 一括ドロップ取込</h2>
         <button class="btn-close" data-close="modalBulkPsd">✕</button>
       </div>
       <div class="modal-body">
-        <p class="hint-text">ダウンロードした作業用 <code>*_asset&lt;ID&gt;_&lt;部位&gt;_work.psd</code> を編集・保存後、まとめてここにドラッグ＆ドロップすると、ファイル名から対象アセットと部位を自動判定して一括更新します。</p>
+        <div class="comfy-conn-box">
+          <h3 style="margin:0 0 8px;font-size:0.95rem;">1. 対象キューの作業用 .psd をまとめて .zip ダウンロード</h3>
+          <div class="form-row-2" style="align-items:end;">
+            <label>ダウンロード対象ステータス
+              <select id="selBulkPsdStatuses" class="select-md">
+                <option value="re_erase">再消去のみ (re_erase)</option>
+                <option value="re_add">再付与のみ (re_add)</option>
+                <option value="re_erase,re_add" selected>再消去 + 再付与 (re_erase, re_add)</option>
+                <option value="manual_needed">手動のみ (manual_needed)</option>
+                <option value="re_erase,re_add,manual_needed">再消去 + 再付与 + 手動</option>
+              </select>
+            </label>
+            <button id="btnDownloadBulkPsdZip" class="btn btn-primary btn-pen">⬇ .psd 一括ダウンロード (.zip)</button>
+          </div>
+          <div id="bulkPsdDlInfo" class="hint-text" style="margin-top:6px;"></div>
+        </div>
+
+        <h3 style="margin:4px 0 0;font-size:0.95rem;">2. 編集済み .psd をまとめてドロップ取込（ファイル名自動照合）</h3>
+        <p class="hint-text">ダウンロードした <code>*_asset&lt;ID&gt;_&lt;部位&gt;_work.psd</code> を Photocraft 等で編集・保存後、まとめてここにドロップするとファイル名から対象アセットと部位を自動判定して一括更新します。</p>
         <div id="bulkPsdDropZone" class="drop-zone">
           <div class="drop-zone-title">⬆ 編集済み .psd ファイルをまとめてドロップ（複数選択可）</div>
           <div class="drop-zone-sub">またはクリックして複数の .psd を選択</div>

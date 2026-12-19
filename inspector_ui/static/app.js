@@ -1145,11 +1145,33 @@ function bindEvents() {
     }
   };
 
+  const updateBulkPsdDlInfo = () => {
+    const tObj = currentTaskObj();
+    const bySt = tObj?.stats?.by_status || {};
+    const statuses = ($("selBulkPsdStatuses")?.value || "re_erase,re_add").split(",");
+    const total = statuses.reduce((acc, s) => acc + (bySt[s.trim()] || 0), 0);
+    $("bulkPsdDlInfo").textContent = `現在の対象部位 [${state.currentTaskKey}] の該当件数: ${total} 枚`;
+    $("btnDownloadBulkPsdZip").disabled = total === 0;
+  };
+
   $("btnOpenBulkPsd").addEventListener("click", () => {
     if (!state.currentProjectId) return showToast("先にスナップショットを選択してください");
     $("bulkPsdSummary").classList.add("hidden");
     $("bulkPsdResultTable").classList.add("hidden");
+    updateBulkPsdDlInfo();
     $("modalBulkPsd").classList.remove("hidden");
+  });
+
+  $("selBulkPsdStatuses").addEventListener("change", updateBulkPsdDlInfo);
+  $("btnDownloadBulkPsdZip").addEventListener("click", () => {
+    if (!state.currentProjectId) return;
+    const statuses = $("selBulkPsdStatuses").value || "re_erase,re_add";
+    const q = new URLSearchParams({
+      task_key: state.currentTaskKey,
+      statuses,
+    });
+    showToast("作業用 .psd の .zip を作成してダウンロードしています...");
+    window.location.href = `/api/projects/${state.currentProjectId}/psd-bulk.zip?${q.toString()}`;
   });
 
   const bdz = $("bulkPsdDropZone");
