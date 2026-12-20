@@ -734,6 +734,108 @@ class InspectorDB:
             ).fetchall()
             return [self._format_revision(dict(r)) for r in rows]
 
+    def delete_revisions(
+        self,
+        asset_id: int,
+        revision_ids: list[int],
+        task_key: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        Delete selected non-orig revisions (DB rows + managed image files).
+        Safely reassigns current_rev_id / pass1_rev_id if they pointed to deleted revisions.
+        """
+        ids = sorted({int(x) for x in revision_ids})
+        if not ids:
+            asset = self.get_asset(asset_id, include_details=True, task_key=task_key)
+            return {"asset": asset, "deleted_ids": [], "skipped_orig_ids": []}
+
+        files_to_remove: list[str] = []
+        deleted_ids: list[int] = []
+        skipped_orig_ids: list[int] = []
+
+        with self.session() as conn:
+            arow = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+            if not arow:
+                raise KeyError(f"Asset {asset_id} not found")
+            orig_rel = arow["orig_rel_path"]
+            tk = task_key or self.get_default_task_key(arow["project_id"])
+
+            placeholders = ",".join("?" for _ in ids)
+            rows = conn.execute(
+                f"SELECT * FROM asset_revisions WHERE asset_id = ? AND id IN ({placeholders})",
+                [asset_id, *ids],
+            ).fetchall()
+
+            for r in rows:
+                if r["stage"] == "orig":
+                    skipped_orig_ids.append(int(r["id"]))
+                    continue
+                deleted_ids.append(int(r["id"]))
+                if r["rel_path"] and r["rel_path"] != orig_rel:
+                    files_to_remove.append(str(r["rel_path"]))
+
+            if deleted_ids:
+                del_ph = ",".join("?" for _ in deleted_ids)
+                conn.execute(
+                    f"DELETE FROM asset_revisions WHERE asset_id = ? AND id IN ({del_ph})",
+                    [asset_id, *deleted_ids],
+                )
+
+                # Re-point current_rev_id if deleted
+                if arow["current_rev_id"] in deleted_ids:
+                    latest = conn.execute(
+                        "SELECT id FROM asset_revisions WHERE asset_id = ? ORDER BY id DESC LIMIT 1",
+                        (asset_id,),
+                    ).fetchone()
+                    new_cur = int(latest["id"]) if latest else None
+                    conn.execute(
+                        "UPDATE assets SET current_rev_id = ?, updated_at = ? WHERE id = ?",
+                        (new_cur, utc_now_iso(), asset_id),
+                    )
+
+                # Re-point pass1_rev_id on assets if deleted
+                if arow["pass1_rev_id"] in deleted_ids:
+                    p1 = conn.execute(
+                        "SELECT id FROM asset_revisions WHERE asset_id = ? AND stage IN ('pass1', 're_erase') ORDER BY id DESC LIMIT 1",
+                        (asset_id,),
+                    ).fetchone()
+                    new_p1 = int(p1["id"]) if p1 else None
+                    conn.execute(
+                        "UPDATE assets SET pass1_rev_id = ?, updated_at = ? WHERE id = ?",
+                        (new_p1, utc_now_iso(), asset_id),
+                    )
+
+                # Re-point pass1_rev_id on asset_task_states if deleted
+                ats_rows = conn.execute(
+                    "SELECT task_key, pass1_rev_id FROM asset_task_states WHERE asset_id = ?",
+                    (asset_id,),
+                ).fetchall()
+                for ats in ats_rows:
+                    if ats["pass1_rev_id"] in deleted_ids:
+                        tp1 = conn.execute(
+                            "SELECT id FROM asset_revisions WHERE asset_id = ? AND task_key = ? AND stage IN ('pass1', 're_erase') ORDER BY id DESC LIMIT 1",
+                            (asset_id, ats["task_key"]),
+                        ).fetchone()
+                        conn.execute(
+                            "UPDATE asset_task_states SET pass1_rev_id = ?, updated_at = ? WHERE asset_id = ? AND task_key = ?",
+                            (int(tp1["id"]) if tp1 else None, utc_now_iso(), asset_id, ats["task_key"]),
+                        )
+
+        # Remove physical files safely outside transaction
+        for rel in files_to_remove:
+            try:
+                p = self.resolve_path(rel)
+                if p.is_file():
+                    p.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+        return {
+            "asset": self.get_asset(asset_id, include_details=True, task_key=tk),
+            "deleted_ids": deleted_ids,
+            "skipped_orig_ids": skipped_orig_ids,
+        }
+
     def _format_revision(self, rev: dict[str, Any]) -> dict[str, Any]:
         rev["params"] = json.loads(rev.pop("params_json", "{}") or "{}")
         return rev

@@ -163,7 +163,14 @@
 
           <!-- Revision Timeline -->
           <div class="timeline-panel">
-            <div class="panel-title">リビジョン履歴（クリックで採用リビジョンを切替・ロールバック）</div>
+            <div class="timeline-head">
+              <div class="panel-title" style="margin:0;">リビジョン履歴（クリックで採用切替 / チェックで削除選択）</div>
+              <div class="timeline-actions">
+                <button id="btnSelectNonCurrentRevs" class="btn btn-sm btn-secondary">採用中以外を全選択</button>
+                <button id="btnClearRevSelection" class="btn btn-sm btn-secondary">選択解除</button>
+                <button id="btnDeleteSelectedRevs" class="btn btn-sm btn-danger" disabled>選択を削除 (0)</button>
+              </div>
+            </div>
             <div id="revisionTimeline" class="revision-strip"></div>
           </div>
         </div>

@@ -59,6 +59,11 @@ class UpdateAssetRequest(BaseModel):
     camera_angle: str | None = None
 
 
+class DeleteRevisionsRequest(BaseModel):
+    revision_ids: list[int]
+    task_key: str | None = None
+
+
 class CreateTaskRequest(BaseModel):
     task_key: str
     label: str = ""
@@ -308,6 +313,19 @@ def create_app(
         if not updated:
             raise HTTPException(status_code=404, detail="Asset not found")
         return updated
+
+    @app.post("/api/assets/{asset_id}/revisions/delete")
+    def api_delete_revisions(asset_id: int, req: DeleteRevisionsRequest) -> dict[str, Any]:
+        try:
+            return db.delete_revisions(
+                asset_id=asset_id,
+                revision_ids=req.revision_ids,
+                task_key=req.task_key,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # --- PSD Round-Trip & Single PNG Fallback ---
 

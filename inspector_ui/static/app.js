@@ -11,6 +11,7 @@ const state = {
   pageSize: 120,
   currentAssetIndex: -1,
   currentAsset: null,
+  selectedRevIds: new Set(),
   compareMode: "orig_vs_latest",
   overlayLayer: "none",
   templates: [],
@@ -266,6 +267,7 @@ function renderGrid(items) {
 async function openDetailAt(index) {
   if (index < 0 || index >= state.assets.length) return;
   state.currentAssetIndex = index;
+  state.selectedRevIds.clear();
   const brief = state.assets[index];
   state.currentAsset = await api(`/api/assets/${brief.id}?task_key=${encodeURIComponent(state.currentTaskKey)}`);
   $("gridView").classList.add("hidden");
@@ -283,6 +285,12 @@ function renderDetail() {
   const a = state.currentAsset;
   if (!a) return;
   const tObj = currentTaskObj();
+
+  // Prune any selected rev IDs that no longer exist
+  const validIds = new Set((a.revisions || []).filter((r) => r.stage !== "orig").map((r) => r.id));
+  for (const id of [...state.selectedRevIds]) {
+    if (!validIds.has(id)) state.selectedRevIds.delete(id);
+  }
 
   $("detFileName").textContent = `#${a.id} ${a.orig_file_name}`;
   $("detIndexLabel").textContent = `${state.currentAssetIndex + 1} / ${state.assets.length}`;
@@ -306,6 +314,61 @@ function renderDetail() {
 
   renderCompareStage();
   renderTimeline();
+  updateRevDeleteToolbar();
+}
+
+function updateRevDeleteToolbar() {
+  const cnt = state.selectedRevIds.size;
+  const btn = $("btnDeleteSelectedRevs");
+  if (!btn) return;
+  btn.textContent = `選択を削除 (${cnt})`;
+  btn.disabled = cnt === 0;
+}
+
+function makeRevCheckOverlay(revId) {
+  const label = document.createElement("label");
+  label.className = "rev-check-label";
+  label.title = "削除対象として選択";
+  label.addEventListener("click", (e) => e.stopPropagation());
+  const chk = document.createElement("input");
+  chk.type = "checkbox";
+  chk.checked = state.selectedRevIds.has(revId);
+  chk.addEventListener("change", (e) => {
+    e.stopPropagation();
+    if (chk.checked) state.selectedRevIds.add(revId);
+    else state.selectedRevIds.delete(revId);
+    renderCompareStage();
+    renderTimeline();
+    updateRevDeleteToolbar();
+  });
+  label.appendChild(chk);
+  return label;
+}
+
+async function deleteSelectedRevisions() {
+  const a = state.currentAsset;
+  const ids = [...state.selectedRevIds];
+  if (!a || !ids.length) return;
+  const includesCurrent = ids.includes(a.current_rev_id);
+  const msg =
+    `選択した ${ids.length} 件の生成結果（リビジョン）を削除しますか？\n` +
+    `※ 元画像 (orig) は保護されます。` +
+    (includesCurrent ? "\n※ 現在採用中のリビジョンが含まれています（削除後は残っている最新リビジョンに自動で切り替わります）。" : "");
+  if (!window.confirm(msg)) return;
+
+  try {
+    const res = await api(`/api/assets/${a.id}/revisions/delete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ revision_ids: ids, task_key: state.currentTaskKey }),
+    });
+    state.selectedRevIds.clear();
+    state.currentAsset = res.asset;
+    showToast(`${res.deleted_ids.length} 件の生成結果を削除しました`);
+    renderDetail();
+  } catch (err) {
+    showToast(`削除失敗: ${err.message}`, 4500);
+  }
 }
 
 function renderCompareStage() {
@@ -330,7 +393,8 @@ function renderCompareStage() {
     } else {
       for (const r of candidates) {
         const card = document.createElement("div");
-        card.className = `seed-card ${r.id === a.current_rev_id ? "selected" : ""}`;
+        const isChecked = state.selectedRevIds.has(r.id);
+        card.className = `seed-card ${r.id === a.current_rev_id ? "selected" : ""} ${isChecked ? "checked-delete" : ""}`;
         card.innerHTML = `
           <img src="${fileUrl(r.rel_path)}" alt="${r.stage}" />
           <div class="seed-card-foot">
@@ -338,6 +402,7 @@ function renderCompareStage() {
             <span>seed: ${r.seed ?? "-"} ${r.id === a.current_rev_id ? "★採用中" : ""}</span>
           </div>
         `;
+        card.appendChild(makeRevCheckOverlay(r.id));
         card.addEventListener("click", () => selectRevision(r.id));
         multiGrid.appendChild(card);
       }
@@ -393,11 +458,15 @@ function renderTimeline() {
   strip.innerHTML = "";
   for (const r of a.revisions || []) {
     const div = document.createElement("div");
-    div.className = `rev-item ${r.id === a.current_rev_id ? "current" : ""}`;
+    const isChecked = state.selectedRevIds.has(r.id);
+    div.className = `rev-item ${r.id === a.current_rev_id ? "current" : ""} ${isChecked ? "checked-delete" : ""}`;
     div.innerHTML = `
       <img src="${fileUrlStable(r.rel_path, 200)}" alt="${r.stage}" />
       <div class="rev-item-label">${r.task_key ? `[${r.task_key}] ` : ""}R${r.round_no} ${r.stage}${r.seed ? ` s:${String(r.seed).slice(-4)}` : ""}</div>
     `;
+    if (r.stage !== "orig") {
+      div.appendChild(makeRevCheckOverlay(r.id));
+    }
     div.addEventListener("click", () => selectRevision(r.id));
     strip.appendChild(div);
   }
@@ -845,6 +914,28 @@ function bindEvents() {
   $("btnBackToGrid").addEventListener("click", closeDetail);
   $("btnPrevAsset").addEventListener("click", () => openDetailAt(state.currentAssetIndex - 1));
   $("btnNextAsset").addEventListener("click", () => openDetailAt(state.currentAssetIndex + 1));
+
+  // Revision selection & deletion
+  $("btnSelectNonCurrentRevs").addEventListener("click", () => {
+    const a = state.currentAsset;
+    if (!a) return;
+    state.selectedRevIds.clear();
+    for (const r of a.revisions || []) {
+      if (r.stage !== "orig" && r.id !== a.current_rev_id) {
+        state.selectedRevIds.add(r.id);
+      }
+    }
+    renderCompareStage();
+    renderTimeline();
+    updateRevDeleteToolbar();
+  });
+  $("btnClearRevSelection").addEventListener("click", () => {
+    state.selectedRevIds.clear();
+    renderCompareStage();
+    renderTimeline();
+    updateRevDeleteToolbar();
+  });
+  $("btnDeleteSelectedRevs").addEventListener("click", deleteSelectedRevisions);
 
   document.querySelectorAll(".btn-decision").forEach((btn) => {
     btn.addEventListener("click", () => applyDecision(btn.dataset.decision));

@@ -675,6 +675,47 @@ def test_psd_top_ref_layer_and_bulk_upload(tmp_path: Path):
         assert set(zf.namelist()) == {fname1, fname2}
 
 
+def test_delete_revisions_protects_orig_and_reassigns_current(tmp_path: Path):
+    """Deleting selected revisions removes files & DB rows, protects orig, and safely reassigns current_rev_id."""
+    dataset_dir = _create_sample_dataset(tmp_path / "src_del_rev")
+    ws = tmp_path / "ws_del_rev"
+    app = create_app(workspace_dir=ws)
+    client = TestClient(app)
+
+    imp = client.post(
+        "/api/projects/import",
+        json={"project_name": "maniol-elvish-revision-001", "source_dir": str(dataset_dir)},
+    ).json()
+    proj_id = imp["project"]["id"]
+    rep = client.get(f"/api/projects/{proj_id}/assets", params={"repair_only": "true"}).json()["items"][0]
+    aid = rep["id"]
+
+    before = client.get(f"/api/assets/{aid}").json()
+    revs = before["revisions"]
+    # Expected: orig, pass1, pass2 (current)
+    orig_rev = [r for r in revs if r["stage"] == "orig"][0]
+    p1_rev = [r for r in revs if r["stage"] == "pass1"][0]
+    p2_rev = [r for r in revs if r["stage"] == "pass2"][0]
+    assert before["current_rev_id"] == p2_rev["id"]
+    p2_file = ws / p2_rev["rel_path"]
+    assert p2_file.is_file()
+
+    # Attempt to delete orig + current pass2 -> orig must be skipped/protected, pass2 deleted & current falls back to pass1
+    res = client.post(
+        f"/api/assets/{aid}/revisions/delete",
+        json={"revision_ids": [orig_rev["id"], p2_rev["id"]], "task_key": "braid"},
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["deleted_ids"] == [p2_rev["id"]]
+    assert data["skipped_orig_ids"] == [orig_rev["id"]]
+    assert not p2_file.exists()
+    assert (ws / orig_rev["rel_path"]).is_file()
+    assert data["asset"]["current_rev_id"] == p1_rev["id"]
+    assert [r["id"] for r in data["asset"]["revisions"]] == [orig_rev["id"], p1_rev["id"]]
+
+
+
 
 
 
